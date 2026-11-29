@@ -532,6 +532,10 @@ export const ErrorCode = {
   ORDER_NO_HELD_MONEY: 'ORDER_NO_HELD_MONEY',
   /** Số đặt xưởng vượt phần dòng đơn còn thiếu. */
   PRODUCTION_EXCEEDS_ORDER_SHORTAGE: 'PRODUCTION_EXCEEDS_ORDER_SHORTAGE',
+  /** Kiểm kê: tồn đã đổi từ lúc lập phiếu, số đếm không còn đúng. */
+  STOCK_MOVEMENT_ADJUST_STALE: 'STOCK_MOVEMENT_ADJUST_STALE',
+  /** Kiểm kê giảm vượt phần hàng trên kệ (phần còn lại đã đóng gói cho đơn). */
+  STOCK_MOVEMENT_ADJUST_LOCKED: 'STOCK_MOVEMENT_ADJUST_LOCKED',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
