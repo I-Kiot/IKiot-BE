@@ -3,6 +3,7 @@ import {
   ArrayNotEmpty,
   IsArray,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -21,7 +22,7 @@ export class MovementItemDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'Số lượng phải là số nguyên' })
   @Min(0, { message: 'Số lượng không được âm' })
   quantity?: number;
 
@@ -33,7 +34,7 @@ export class MovementItemDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'Số lượng thực nhận phải là số nguyên' })
   @Min(0, { message: 'Số lượng thực nhận không được âm' })
   receivedQuantity?: number;
 
@@ -88,7 +89,7 @@ export class ReceiveMovementItemDto {
   productItemId: string;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'Số lượng thực nhận phải là số nguyên' })
   @Min(0, { message: 'Số lượng thực nhận không được âm' })
   receivedQuantity: number;
 }
@@ -99,6 +100,11 @@ export class ReceiveMovementDto {
   @ValidateNested({ each: true })
   @Type(() => ReceiveMovementItemDto)
   details: ReceiveMovementItemDto[];
+
+  /** Ghi chú khi nhận thiếu, lưu vào sổ kho cùng số thiếu. */
+  @IsOptional()
+  @IsString()
+  note?: string;
 }
 
 export class QueryStockMovementDto extends PaginationQueryDto {

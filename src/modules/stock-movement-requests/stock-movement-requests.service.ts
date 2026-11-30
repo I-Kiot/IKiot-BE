@@ -483,6 +483,7 @@ export class StockMovementService {
     }
 
     const to = this.destination(request)!;
+    const isTransferType = this.isTransferType(request.movementType);
     const { received, creditWarning } = await this.prisma.$transaction(
       async (tx) => {
         // Chiếm phiếu trước khi ghi tồn và công nợ.
@@ -548,6 +549,16 @@ export class StockMovementService {
           }
         }
 
+        if (isTransferType) {
+          await this.recordTransferLoss(
+            tx,
+            user,
+            request,
+            receivedByItem,
+            dto.note,
+          );
+        }
+
         const warning =
           request.movementType === MovementType.IMPORT && request.fromSupplierId
             ? await this.suppliers.charge(
@@ -609,6 +620,7 @@ export class StockMovementService {
     assertHoldsStock(request.details.map((line) => line.productItem));
 
     const from = this.source(request)!;
+    await this.assertCountIsCurrent(tenantId, from.id, request);
     const changes = request.details.map((line) => {
       if (line.receivedQuantity === null) {
         throw new BadRequestException({
@@ -650,13 +662,29 @@ export class StockMovementService {
                 productItemId: change.productItemId,
                 locationId: from.id,
               },
-              select: { stock: true },
+              select: { stock: true, lockedStock: true },
             });
             const stock = current?.stock ?? 0;
+            const locked = current?.lockedStock ?? 0;
             if (stock + change.delta < 0) {
               throw new BadRequestException({
                 code: ErrorCode.STOCK_MOVEMENT_ADJUST_NEGATIVE,
                 message: `The adjustment takes ${change.label} below 0 in stock (${stock} on hand, adjustment ${change.delta})`,
+              });
+            }
+            // Hàng đã đóng gói cho đơn không kiểm giảm được.
+            if (stock - locked + change.delta < 0) {
+              throw new BadRequestException({
+                code: ErrorCode.STOCK_MOVEMENT_ADJUST_LOCKED,
+                message: `Cannot reduce ${change.label} by ${-change.delta}: ${stock - locked} on the shelf, ${locked} packed for orders`,
+                errors: [
+                  {
+                    label: change.label,
+                    reduceBy: -change.delta,
+                    onShelf: stock - locked,
+                    locked,
+                  },
+                ],
               });
             }
           }
@@ -843,6 +871,97 @@ export class StockMovementService {
     });
 
     return this.toResponse(cancelled);
+  }
+
+  /** Ghi `TRANSFER_LOSS` cho phần nhận thiếu: hàng đã rời nơi gửi nhưng không về nơi nhận. */
+  private async recordTransferLoss(
+    tx: Prisma.TransactionClient,
+    user: AuthUser,
+    request: MovementRow,
+    receivedByItem: ReadonlyMap<string, number>,
+    note?: string,
+  ): Promise<void> {
+    const from = this.source(request)!;
+    for (const line of request.details) {
+      const sent = Number(line.quantity);
+      const received = receivedByItem.get(line.productItemId) ?? 0;
+      const short = sent - received;
+      if (short <= 0) continue;
+
+      const out = await tx.inventoryTransaction.findFirst({
+        where: {
+          tenantId: request.tenantId,
+          referenceType: InventoryRefType.STOCK_MOVEMENT,
+          referenceId: request.id,
+          productItemId: line.productItemId,
+          type: InventoryTxType.TRANSFER_OUT,
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { lotId: true, unitCost: true },
+      });
+      if (!out) continue;
+      const shelf = await tx.inventory.findFirst({
+        where: {
+          tenantId: request.tenantId,
+          locationId: from.id,
+          productItemId: line.productItemId,
+        },
+        select: { stock: true },
+      });
+      // Số lượng 0: tồn đã trừ ở `TRANSFER_OUT`, dòng này chỉ ghi lại phần thất lạc.
+      await tx.inventoryTransaction.create({
+        data: {
+          tenantId: request.tenantId,
+          locationId: from.id,
+          productItemId: line.productItemId,
+          type: InventoryTxType.TRANSFER_LOSS,
+          quantity: 0,
+          balanceAfter: shelf?.stock ?? 0,
+          unitCost: out.unitCost,
+          referenceType: InventoryRefType.STOCK_MOVEMENT,
+          referenceId: request.id,
+          note: `Thiếu ${short}: xuất ${sent}, nhận ${received}${note ? `. ${note}` : ''}`,
+          createdById: user.userId,
+          lotId: out.lotId,
+        },
+      });
+    }
+  }
+
+  /** Tồn lúc duyệt phải còn bằng số hệ thống đã chụp lúc lập phiếu, nếu không số đếm đã cũ. */
+  private async assertCountIsCurrent(
+    tenantId: string,
+    locationId: string,
+    request: MovementRow,
+  ): Promise<void> {
+    const rows = await this.prisma.inventory.findMany({
+      where: {
+        tenantId,
+        locationId,
+        productItemId: {
+          in: request.details.map((line) => line.productItemId),
+        },
+      },
+      select: { productItemId: true, stock: true },
+    });
+    const stockByItem = new Map(
+      rows.map((row) => [row.productItemId, row.stock]),
+    );
+    const stale = request.details
+      .map((line) => ({
+        label: line.productItem.sku ?? line.productItemId,
+        recorded: Number(line.quantity),
+        current: stockByItem.get(line.productItemId) ?? 0,
+      }))
+      .filter((line) => line.recorded !== line.current);
+    if (stale.length === 0) return;
+    throw new ConflictException({
+      code: ErrorCode.STOCK_MOVEMENT_ADJUST_STALE,
+      message: `Stock changed since this stocktake was raised - ${stale
+        .map((line) => `${line.label}: ${line.recorded} -> ${line.current}`)
+        .join('; ')}. Update the system quantities and recount`,
+      errors: stale,
+    });
   }
 
   // ─── Chuẩn bị dòng ───
