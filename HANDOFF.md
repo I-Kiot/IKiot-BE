@@ -1011,3 +1011,15 @@ Chủ dự án: thêm từng ngày một bất tiện; cần giao một ca cho n
 
 **Chưa kiểm chứng**
 - Chưa mở file mẫu bằng Excel thật để xem trình bày.
+
+## 2026-11-30 - Lịch theo chi nhánh / kho: tự lấy nơi làm việc, chặn xem nơi khác
+
+- `GET /working-schedules/branches` (và `/warehouses`) thiếu `branchId` (`warehouseId`) thì lấy nơi người gọi được gán, thay vì trả 400 `SCHEDULE_LOCATION_REQUIRED`. Màn lịch của nhân viên trên FE không gửi tham số này nên trước đây báo "branchId is required".
+- Nhân viên chỉ xem được lịch nơi mình được gán hoặc đang trực ca (`canActAt`). Gửi nơi khác thì nhận 403 `SCHEDULE_LOCATION_DENIED` (mã mới). Trước đây ai có `schedules:readBR` cũng đọc được lịch mọi chi nhánh.
+- Chủ shop / admin không có nơi gán nên vẫn phải gửi tham số. Nhân viên kho gọi `/branches` mà không gửi tham số thì vẫn nhận 400.
+
+**Đã kiểm chứng**
+- eslint / `tsc` sạch ở file đã sửa (`tsc` còn lỗi có sẵn ở `*.excel.spec.ts` và `stock-movement-logic.e2e-spec.ts`, không liên quan).
+
+**Chưa kiểm chứng**
+- Chưa chạy unit / e2e, chưa gọi thử với tài khoản STAFF Thanh Xuân.
