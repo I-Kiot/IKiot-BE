@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -46,6 +47,10 @@ import {
 } from '../../common/dto/location-ref.dto';
 import type { Prisma } from '../../../generated/prisma/client';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { LocationType } from '../../common/constants/location-type';
+import { canActAt } from '../../common/utils/location-access';
+import { requireTenantId } from '../../common/utils/tenant-scope';
+import type { AuthUser } from '../../common/types/auth-user.type';
 
 const STAFF_SELECT = {
   id: true,
@@ -487,14 +492,23 @@ export class WorkingScheduleService {
     return { data: decorated, serverTime: now.toISOString() };
   }
 
-  /** Chi nhánh/kho là query param bắt buộc (route cũ trả 400 khi thiếu); validation lo việc báo lỗi. */
+  /**
+   * Lịch theo chi nhánh / kho. Thiếu tham số thì lấy nơi người gọi được gán (iKiotMS-BE trả 400,
+   * và màn lịch của nhân viên không gửi `branchId`). Nhân viên chỉ xem được nơi mình được gán
+   * hoặc đang trực ca (`canActAt`); trước đây ai có `readBR` cũng đọc được lịch mọi chi nhánh.
+   * Chủ shop / admin không có nơi gán nên vẫn phải gửi tham số.
+   */
   async findByLocation(
-    tenantId: string,
+    user: AuthUser,
     query: QueryWorkingScheduleDto,
     kind: 'branch' | 'warehouse',
   ) {
-    const locationId = kind === 'branch' ? query.branchId : query.warehouseId;
-    if (!locationId) {
+    const tenantId = requireTenantId(user);
+    const requested = kind === 'branch' ? query.branchId : query.warehouseId;
+    // Chỉ lấy nơi gán đúng loại route này: nhân viên kho gọi /branches thì vẫn là thiếu tham số.
+    const posted = kind === 'branch' ? user.branchId : user.warehouseId;
+    const resolved = requested || posted || undefined;
+    if (!resolved) {
       throw new BadRequestException({
         code: ErrorCode.SCHEDULE_LOCATION_REQUIRED,
         message:
@@ -503,7 +517,19 @@ export class WorkingScheduleService {
             : 'warehouseId is required',
       });
     }
-    return this.findAll(tenantId, query);
+    const type =
+      kind === 'branch' ? LocationType.BRANCH : LocationType.WAREHOUSE;
+    if (!canActAt(user, { id: resolved, type })) {
+      throw new ForbiddenException({
+        code: ErrorCode.SCHEDULE_LOCATION_DENIED,
+        message: 'You cannot view the schedule of this location',
+      });
+    }
+    return this.findAll(tenantId, {
+      ...query,
+      branchId: kind === 'branch' ? resolved : undefined,
+      warehouseId: kind === 'warehouse' ? resolved : undefined,
+    });
   }
 
   async findOne(tenantId: string, id: string) {

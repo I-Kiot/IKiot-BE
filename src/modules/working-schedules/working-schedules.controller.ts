@@ -60,7 +60,7 @@ export class WorkingScheduleController {
     @CurrentUser() user: AuthUser,
     @Query() query: QueryWorkingScheduleDto,
   ) {
-    return this.service.findByLocation(requireTenantId(user), query, 'branch');
+    return this.service.findByLocation(user, query, 'branch');
   }
 
   @Permissions('schedules', 'readWH')
@@ -69,11 +69,7 @@ export class WorkingScheduleController {
     @CurrentUser() user: AuthUser,
     @Query() query: QueryWorkingScheduleDto,
   ) {
-    return this.service.findByLocation(
-      requireTenantId(user),
-      query,
-      'warehouse',
-    );
+    return this.service.findByLocation(user, query, 'warehouse');
   }
 
   @Permissions('schedules', 'create')
