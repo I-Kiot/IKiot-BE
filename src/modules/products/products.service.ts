@@ -719,6 +719,46 @@ export class ProductService {
     });
   }
 
+  /**
+   * Xoá một thuộc tính của sản phẩm (kèm giá trị của nó trên phiên bản `itemId`, nếu có).
+   * Từ chối khi phiên bản khác còn giá trị cho thuộc tính này: xoá đi là âm thầm đổi phiên bản đó.
+   * Đơn đã đặt riêng giữ bản sao tên / đơn vị trong `order_item_specs` (FK SET NULL), nên không mất gì.
+   */
+  async removeAttribute(
+    tenantId: string,
+    productId: string,
+    attributeId: string,
+    itemId?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const attribute = await tx.productAttribute.findFirst({
+        where: { id: attributeId, productId, tenantId },
+        select: { id: true, name: true },
+      });
+      if (!attribute)
+        throw new NotFoundException({
+          code: ErrorCode.PRODUCT_ATTRIBUTE_NOT_FOUND,
+          message: 'Attribute not found on this product',
+        });
+      const usedBy = await tx.productItemDetail.findMany({
+        where: {
+          attributeId,
+          ...(itemId ? { productItemId: { not: itemId } } : {}),
+        },
+        select: { productItem: { select: { sku: true } } },
+        take: 5,
+      });
+      if (usedBy.length > 0)
+        throw new ConflictException({
+          code: ErrorCode.PRODUCT_ATTRIBUTE_IN_USE,
+          message: 'Other variants still have a value for this attribute',
+          skus: usedBy.map((row) => row.productItem.sku),
+        });
+      await tx.productAttribute.delete({ where: { id: attributeId } });
+      return { id: attributeId, name: attribute.name };
+    });
+  }
+
   /** Ngừng bán (xoá mềm), từ chối khi còn tồn, phiếu chưa xong hoặc đơn chưa thanh toán. */
   async discontinue(tenantId: string, id: string) {
     const product = await this.prisma.product.findFirst({

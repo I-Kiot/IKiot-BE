@@ -1235,6 +1235,66 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     note('supplier debt ledger + price history: OK');
   });
 
+  it('deletes an attribute only when no other variant uses it', async () => {
+    const size = await http()
+      .post(`/products/${productId}/attributes`)
+      .set(auth())
+      .send({ name: 'Size', unit: 'cỡ' })
+      .expect(201);
+    const sizeId: string = size.body.data.id;
+    await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({
+        productDetails: [
+          { name: 'Màu', value: 'Đỏ' },
+          { name: 'Size', value: 'M' },
+        ],
+      })
+      .expect(200);
+    await http()
+      .patch(`/products/items/${itemBId}`)
+      .set(auth())
+      .send({ productDetails: [{ name: 'Size', value: 'L' }] })
+      .expect(200);
+
+    // Phiên bản xanh còn giá trị Size: không xoá được từ màn của phiên bản đỏ.
+    const refused = await http()
+      .delete(`/products/${productId}/attributes/${sizeId}`)
+      .query({ itemId: itemAId })
+      .set(auth())
+      .expect(409);
+    expect(refused.body.code).toBe('PRODUCT_ATTRIBUTE_IN_USE');
+
+    await http()
+      .patch(`/products/items/${itemBId}`)
+      .set(auth())
+      .send({ productDetails: [] })
+      .expect(200);
+    await http()
+      .delete(`/products/${productId}/attributes/${sizeId}`)
+      .query({ itemId: itemAId })
+      .set(auth())
+      .expect(200);
+
+    const detail = await http()
+      .get(`/products/${productId}`)
+      .set(auth())
+      .expect(200);
+    expect(
+      detail.body.data.attributes.map((a: { name: string }) => a.name),
+    ).not.toContain('Size');
+    const red = detail.body.data.items.find((i: any) => i.id === itemAId);
+    expect(red.details.map((d: { name: string }) => d.name)).toEqual(['Màu']);
+
+    const missing = await http()
+      .delete(`/products/${productId}/attributes/${sizeId}`)
+      .set(auth())
+      .expect(404);
+    expect(missing.body.code).toBe('PRODUCT_ATTRIBUTE_NOT_FOUND');
+    note('attribute delete guard: OK');
+  });
+
   it('runs an ADJUST stocktake', async () => {
     const created = await http()
       .post('/stock-movements')
