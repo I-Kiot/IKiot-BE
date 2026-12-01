@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { paginate, skipFor } from '../../common/utils/pagination';
@@ -19,14 +19,18 @@ import {
 } from '../orders/held-undecided';
 import { orderScope } from './stats-scope';
 import { profileFullName } from '../../common/utils/user-profile';
+import { ErrorCode } from '../../common/errors/error-codes';
 import { SalesJournalEntryType } from '../../common/constants/sales-journal';
 import {
   averageOrderValue,
   businessDatesOf,
+  dateBuckets,
   vietnamDateOf,
 } from './stats-math';
+import { BUCKET_FORMAT, GroupBy } from './stats.constants';
 import {
   NO_STAFF_ID,
+  type ProductItemSalesQueryDto,
   type RevenueByStaffEntriesQueryDto,
   type SalesJournalExportQueryDto,
   type SalesJournalQueryDto,
@@ -710,5 +714,73 @@ export class StatsReportsService {
         ordersWithoutJournal: coverage[0]?.ordersWithoutJournal ?? 0,
       },
     };
+  }
+
+  /**
+   * Lượng bán ra của một phiên bản theo ngày / tháng, từ dòng sổ doanh thu (cùng nguồn với
+   * top-products): hàng trả về là dòng RETURN số âm, ghi vào ngày trả chứ không sửa ngày bán.
+   * Món nằm trong combo có số lượng nhưng doanh thu 0 (doanh thu ghi ở dòng combo).
+   * Mọi mốc trong khoảng đều có mặt, kể cả mốc không bán được gì.
+   */
+  async getProductItemSales(
+    user: AuthUser,
+    itemId: string,
+    query: ProductItemSalesQueryDto,
+  ) {
+    const scope = orderScope(user, query.branchId);
+    const item = await this.prisma.productItem.findFirst({
+      where: { id: itemId, tenantId: user.tenantId ?? undefined },
+      select: { id: true },
+    });
+    if (!item)
+      throw new NotFoundException({
+        code: ErrorCode.PRODUCT_ITEM_NOT_FOUND,
+        message: 'Product item not found',
+      });
+
+    const groupBy = query.groupBy ?? GroupBy.DAY;
+    const dates = businessDatesOf(query.range());
+    const rows = await this.prisma.$queryRaw<
+      {
+        bucket: string;
+        soldQuantity: number;
+        returnedQuantity: number;
+        revenue: Prisma.Decimal;
+      }[]
+    >`
+      SELECT to_char(e.business_date, ${BUCKET_FORMAT[groupBy]}) AS "bucket",
+             COALESCE(SUM(l.quantity) FILTER (WHERE l.quantity > 0), 0)::int AS "soldQuantity",
+             COALESCE(-SUM(l.quantity) FILTER (WHERE l.quantity < 0), 0)::int AS "returnedQuantity",
+             COALESCE(SUM(l.amount), 0) AS "revenue"
+      FROM sales_journal_lines l
+      JOIN sales_journal_entries e ON e.id = l.entry_id
+      WHERE l.product_item_id = ${itemId}
+        AND e.tenant_id = ${user.tenantId}
+        AND e.business_date >= ${dates.from}::date
+        AND e.business_date <= ${dates.to}::date
+        ${scope.branchId ? Prisma.sql`AND e.branch_id = ${scope.branchId}` : Prisma.empty}
+      GROUP BY 1
+    `;
+
+    const byBucket = new Map(rows.map((row) => [row.bucket, row]));
+    const series = dateBuckets(dates, groupBy).map((bucket) => {
+      const row = byBucket.get(bucket);
+      return {
+        bucket,
+        soldQuantity: row?.soldQuantity ?? 0,
+        returnedQuantity: row?.returnedQuantity ?? 0,
+        revenue: Number(row?.revenue ?? 0),
+      };
+    });
+    const totals = series.reduce(
+      (sum, point) => ({
+        soldQuantity: sum.soldQuantity + point.soldQuantity,
+        returnedQuantity: sum.returnedQuantity + point.returnedQuantity,
+        revenue: sum.revenue + point.revenue,
+      }),
+      { soldQuantity: 0, returnedQuantity: 0, revenue: 0 },
+    );
+
+    return { groupBy, from: dates.from, to: dates.to, totals, series };
   }
 }
