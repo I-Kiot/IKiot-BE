@@ -46,6 +46,7 @@ import {
 import { OPEN_MOVEMENT_STATUSES } from '../stock-movement-requests/stock-movement.constants';
 import type { Prisma } from '../../../generated/prisma/client';
 import { recordPriceChange } from './product-price-history';
+import { parseBoundary } from '../stats/stats-math';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -878,6 +879,18 @@ export class ProductService {
       tenantId,
       productItemId: itemId,
       ...(query.field ? { field: query.field } : {}),
+      ...(query.fromDate || query.toDate
+        ? {
+            createdAt: {
+              ...(query.fromDate
+                ? { gte: parseBoundary(query.fromDate, false) }
+                : {}),
+              ...(query.toDate
+                ? { lte: parseBoundary(query.toDate, true) }
+                : {}),
+            },
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       this.prisma.productItemPriceChange.findMany({

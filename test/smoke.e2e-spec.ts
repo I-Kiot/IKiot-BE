@@ -1200,6 +1200,25 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     expect(Number(prices.body.data[0].fromValue)).toBe(200000);
     expect(Number(prices.body.data[0].toValue)).toBe(205000);
     expect(prices.body.data[0].changedBy.id).toBe(ownerId);
+    // Lọc theo ngày: ngày lịch Việt Nam hôm nay có cả hai lần đổi, hôm qua thì không có.
+    const todayVn = new Date(Date.now() + 7 * 3_600_000)
+      .toISOString()
+      .slice(0, 10);
+    const yesterdayVn = new Date(Date.now() + 7 * 3_600_000 - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const pricesToday = await http()
+      .get(`/products/items/${itemAId}/price-history`)
+      .query({ field: 'RETAIL_PRICE', fromDate: todayVn, toDate: todayVn })
+      .set(auth())
+      .expect(200);
+    expect(pricesToday.body.data).toHaveLength(2);
+    const pricesBefore = await http()
+      .get(`/products/items/${itemAId}/price-history`)
+      .query({ toDate: yesterdayVn })
+      .set(auth())
+      .expect(200);
+    expect(pricesBefore.body.data).toHaveLength(0);
     // Trả giá về như cũ: các ca bán hàng phía sau tính tiền theo giá này.
     await http()
       .patch(`/products/items/${itemAId}`)
