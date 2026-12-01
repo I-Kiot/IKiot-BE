@@ -285,6 +285,22 @@ describe('F-1 order journey, end to end over HTTP', () => {
     expect(journey.body.data.map((o: { id: string }) => o.id)).toContain(
       orderId,
     );
+
+    // Lọc theo phiên bản (màn chi tiết phiên bản): có đơn này; phiên bản khác thì không.
+    const bySofa = await http()
+      .get('/orders')
+      .query({ productItemId: sofaId })
+      .set(auth())
+      .expect(200);
+    expect(bySofa.body.data.map((o: { id: string }) => o.id)).toEqual([
+      orderId,
+    ]);
+    const byOther = await http()
+      .get('/orders')
+      .query({ productItemId: '00000000-0000-4000-8000-000000000000' })
+      .set(auth())
+      .expect(200);
+    expect(byOther.body.data).toEqual([]);
   });
 
   it('cannot pack what is not on the shelf', async () => {

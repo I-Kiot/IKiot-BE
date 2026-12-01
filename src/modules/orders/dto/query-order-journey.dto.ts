@@ -25,6 +25,11 @@ export class QueryOrderJourneyDto extends QueryOrderDto {
   @IsUUID()
   assigneeId?: string;
 
+  /** Đơn có ít nhất một dòng là phiên bản này (kể cả món trong combo), cho màn chi tiết phiên bản. */
+  @IsOptional()
+  @IsUUID()
+  productItemId?: string;
+
   @IsOptional()
   @IsIn(ORDER_PRIORITIES)
   priority?: string;

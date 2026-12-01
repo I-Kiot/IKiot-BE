@@ -339,6 +339,9 @@ export class OrderReadService {
     if (query.paymentMethod) and.push({ paymentMethod: query.paymentMethod });
     if (query.channel) and.push({ channel: query.channel });
     if (query.assigneeId) and.push({ assigneeId: query.assigneeId });
+    if (query.productItemId) {
+      and.push({ items: { some: { productItemId: query.productItemId } } });
+    }
     if (query.priority) and.push({ priority: query.priority });
     if (query.fulfillmentType) {
       and.push({ fulfillmentType: query.fulfillmentType });
