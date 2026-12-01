@@ -47,6 +47,7 @@ import { OPEN_MOVEMENT_STATUSES } from '../stock-movement-requests/stock-movemen
 import type { Prisma } from '../../../generated/prisma/client';
 import { recordPriceChange } from './product-price-history';
 import { parseBoundary } from '../stats/stats-math';
+import { unchangedSince } from './product-edit-claim';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -615,6 +616,23 @@ export class ProductService {
         : await this.resolveCategoryName(tenantId, dto.categoryId);
 
     await this.prisma.$transaction(async (tx) => {
+      // Chiếm sản phẩm theo bản client đang xem: người khác đã lưu sau đó thì lần này thua trọn.
+      if (dto.expectedUpdatedAt) {
+        const claimed = await tx.product.updateMany({
+          where: {
+            id,
+            tenantId,
+            updatedAt: unchangedSince(dto.expectedUpdatedAt),
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (claimed.count !== 1)
+          throw new ConflictException({
+            code: ErrorCode.PRODUCT_EDIT_STALE,
+            message:
+              'The product was changed by someone else after it was loaded',
+          });
+      }
       // Bật lại combo phải kiểm lại thành phần sau khoá.
       if (
         dto.status !== undefined &&
@@ -999,6 +1017,28 @@ export class ProductService {
       existing.itemType === ProductItemType.COMBO && dto.comboComponents;
 
     await this.prisma.$transaction(async (tx) => {
+      // Chiếm phiên bản theo bản client đang xem: người khác đã lưu sau đó thì lần này thua trọn.
+      if (dto.expectedUpdatedAt) {
+        const claimed = await tx.productItem.updateMany({
+          where: {
+            id: itemId,
+            tenantId,
+            updatedAt: unchangedSince(dto.expectedUpdatedAt),
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (claimed.count !== 1)
+          throw new ConflictException({
+            code: ErrorCode.PRODUCT_EDIT_STALE,
+            message:
+              'The product item was changed by someone else after it was loaded',
+          });
+      }
+      // Giá "trước" của lịch sử giá đọc trong transaction: đọc ở ngoài thì hai lần sửa đồng thời ghi sai giá cũ.
+      const before = await tx.productItem.findUniqueOrThrow({
+        where: { id: itemId },
+        select: { retailPrice: true, costPrice: true },
+      });
       await tx.productItem.update({
         where: { id: itemId },
         data: {
@@ -1021,7 +1061,7 @@ export class ProductService {
       await recordPriceChange(tx, {
         tenantId,
         productItemId: itemId,
-        before: existing,
+        before,
         after: {
           retailPrice: dto.retailPrice,
           costPrice:

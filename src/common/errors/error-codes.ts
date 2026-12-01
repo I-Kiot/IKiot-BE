@@ -458,6 +458,8 @@ export const ErrorCode = {
   PRODUCT_ATTRIBUTE_VALUE_REQUIRED: 'PRODUCT_ATTRIBUTE_VALUE_REQUIRED',
   /** Xoá thuộc tính mà phiên bản khác của sản phẩm vẫn đang có giá trị cho nó. */
   PRODUCT_ATTRIBUTE_IN_USE: 'PRODUCT_ATTRIBUTE_IN_USE',
+  /** Sửa hàng hoá / phiên bản trên bản cũ: người khác đã lưu thay đổi sau lúc người này mở (`expectedUpdatedAt`). */
+  PRODUCT_EDIT_STALE: 'PRODUCT_EDIT_STALE',
   /** Dòng YCSX làm cho đơn không đổi được thuộc tính hay giá. */
   PRODUCTION_REQUEST_LINE_FIXED_BY_ORDER:
     'PRODUCTION_REQUEST_LINE_FIXED_BY_ORDER',

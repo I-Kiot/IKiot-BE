@@ -1295,6 +1295,84 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     note('attribute delete guard: OK');
   });
 
+  it('refuses an edit made on a stale copy (optimistic lock)', async () => {
+    // Hai người cùng mở phiên bản đỏ: cùng một `updatedAt`.
+    const opened = await http()
+      .get(`/products/${productId}`)
+      .set(auth())
+      .expect(200);
+    const red = opened.body.data.items.find((i: any) => i.id === itemAId);
+    const seen: string = red.updatedAt;
+
+    // Người thứ nhất lưu.
+    const first = await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({ description: 'Sửa lần 1', expectedUpdatedAt: seen })
+      .expect(200);
+    expect(first.body.data.updatedAt).not.toBe(seen);
+
+    // Người thứ hai lưu trên bản cũ: thua, mô tả giữ của người thứ nhất.
+    const stale = await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({ description: 'Sửa lần 2', expectedUpdatedAt: seen })
+      .expect(409);
+    expect(stale.body.code).toBe('PRODUCT_EDIT_STALE');
+
+    // Tải lại rồi lưu thì được.
+    await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({
+        description: 'Sửa lần 2',
+        expectedUpdatedAt: first.body.data.updatedAt,
+      })
+      .expect(200);
+
+    // Hai lần sửa cùng lúc trên cùng một bản: đúng một lần thắng.
+    const now = await http()
+      .get(`/products/${productId}`)
+      .set(auth())
+      .expect(200);
+    const race = await Promise.all(
+      ['A', 'B'].map((tag) =>
+        http()
+          .patch(`/products/items/${itemAId}`)
+          .set(auth())
+          .send({
+            description: `Đua ${tag}`,
+            expectedUpdatedAt: now.body.data.items.find(
+              (i: any) => i.id === itemAId,
+            ).updatedAt,
+          }),
+      ),
+    );
+    expect(race.map((r) => r.status).sort()).toEqual([200, 409]);
+
+    // Sản phẩm cũng vậy.
+    const productSeen: string = now.body.data.updatedAt;
+    await http()
+      .patch(`/products/${productId}`)
+      .set(auth())
+      .send({ isManufacturable: false, expectedUpdatedAt: productSeen })
+      .expect(200);
+    const staleProduct = await http()
+      .patch(`/products/${productId}`)
+      .set(auth())
+      .send({ isManufacturable: true, expectedUpdatedAt: productSeen })
+      .expect(409);
+    expect(staleProduct.body.code).toBe('PRODUCT_EDIT_STALE');
+
+    // Không gửi expectedUpdatedAt thì như cũ (nhập file, app cũ).
+    await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({ description: null })
+      .expect(200);
+    note('optimistic lock on product / item edit: OK');
+  });
+
   it('runs an ADJUST stocktake', async () => {
     const created = await http()
       .post('/stock-movements')
