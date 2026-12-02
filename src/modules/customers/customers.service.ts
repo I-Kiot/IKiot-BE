@@ -106,6 +106,7 @@ export class CustomerService {
             take: 10,
             select: {
               id: true,
+              code: true,
               status: true,
               paymentMethod: true,
               grandTotal: true,
