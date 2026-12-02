@@ -381,3 +381,18 @@ export class AdminOverviewQueryDto {
     return resolveRange(this.fromDate, this.toDate);
   }
 }
+
+/** Mốc gom của biểu đồ bán ra một phiên bản: ngày hoặc tháng, không theo giờ. */
+export const PRODUCT_ITEM_SALES_GROUP_BY: readonly string[] = [
+  GroupBy.DAY,
+  GroupBy.MONTH,
+];
+
+/** `GET /stats/product-items/:id/sales`. */
+export class ProductItemSalesQueryDto extends StatsQueryDto {
+  @IsOptional()
+  @IsIn(PRODUCT_ITEM_SALES_GROUP_BY, {
+    message: `groupBy phải là ${PRODUCT_ITEM_SALES_GROUP_BY.join(' hoặc ')}`,
+  })
+  groupBy?: typeof GroupBy.DAY | typeof GroupBy.MONTH = GroupBy.DAY;
+}

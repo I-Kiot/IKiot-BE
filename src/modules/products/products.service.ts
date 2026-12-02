@@ -46,6 +46,8 @@ import {
 import { OPEN_MOVEMENT_STATUSES } from '../stock-movement-requests/stock-movement.constants';
 import type { Prisma } from '../../../generated/prisma/client';
 import { recordPriceChange } from './product-price-history';
+import { parseBoundary } from '../stats/stats-math';
+import { unchangedSince } from './product-edit-claim';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -614,6 +616,23 @@ export class ProductService {
         : await this.resolveCategoryName(tenantId, dto.categoryId);
 
     await this.prisma.$transaction(async (tx) => {
+      // Chiếm sản phẩm theo bản client đang xem: người khác đã lưu sau đó thì lần này thua trọn.
+      if (dto.expectedUpdatedAt) {
+        const claimed = await tx.product.updateMany({
+          where: {
+            id,
+            tenantId,
+            updatedAt: unchangedSince(dto.expectedUpdatedAt),
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (claimed.count !== 1)
+          throw new ConflictException({
+            code: ErrorCode.PRODUCT_EDIT_STALE,
+            message:
+              'The product was changed by someone else after it was loaded',
+          });
+      }
       // Bật lại combo phải kiểm lại thành phần sau khoá.
       if (
         dto.status !== undefined &&
@@ -715,6 +734,46 @@ export class ProductService {
     return this.prisma.productAttribute.create({
       data: { tenantId, productId, name, unit, position },
       select,
+    });
+  }
+
+  /**
+   * Xoá một thuộc tính của sản phẩm (kèm giá trị của nó trên phiên bản `itemId`, nếu có).
+   * Từ chối khi phiên bản khác còn giá trị cho thuộc tính này: xoá đi là âm thầm đổi phiên bản đó.
+   * Đơn đã đặt riêng giữ bản sao tên / đơn vị trong `order_item_specs` (FK SET NULL), nên không mất gì.
+   */
+  async removeAttribute(
+    tenantId: string,
+    productId: string,
+    attributeId: string,
+    itemId?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const attribute = await tx.productAttribute.findFirst({
+        where: { id: attributeId, productId, tenantId },
+        select: { id: true, name: true },
+      });
+      if (!attribute)
+        throw new NotFoundException({
+          code: ErrorCode.PRODUCT_ATTRIBUTE_NOT_FOUND,
+          message: 'Attribute not found on this product',
+        });
+      const usedBy = await tx.productItemDetail.findMany({
+        where: {
+          attributeId,
+          ...(itemId ? { productItemId: { not: itemId } } : {}),
+        },
+        select: { productItem: { select: { sku: true } } },
+        take: 5,
+      });
+      if (usedBy.length > 0)
+        throw new ConflictException({
+          code: ErrorCode.PRODUCT_ATTRIBUTE_IN_USE,
+          message: 'Other variants still have a value for this attribute',
+          skus: usedBy.map((row) => row.productItem.sku),
+        });
+      await tx.productAttribute.delete({ where: { id: attributeId } });
+      return { id: attributeId, name: attribute.name };
     });
   }
 
@@ -878,6 +937,18 @@ export class ProductService {
       tenantId,
       productItemId: itemId,
       ...(query.field ? { field: query.field } : {}),
+      ...(query.fromDate || query.toDate
+        ? {
+            createdAt: {
+              ...(query.fromDate
+                ? { gte: parseBoundary(query.fromDate, false) }
+                : {}),
+              ...(query.toDate
+                ? { lte: parseBoundary(query.toDate, true) }
+                : {}),
+            },
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       this.prisma.productItemPriceChange.findMany({
@@ -946,6 +1017,28 @@ export class ProductService {
       existing.itemType === ProductItemType.COMBO && dto.comboComponents;
 
     await this.prisma.$transaction(async (tx) => {
+      // Chiếm phiên bản theo bản client đang xem: người khác đã lưu sau đó thì lần này thua trọn.
+      if (dto.expectedUpdatedAt) {
+        const claimed = await tx.productItem.updateMany({
+          where: {
+            id: itemId,
+            tenantId,
+            updatedAt: unchangedSince(dto.expectedUpdatedAt),
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (claimed.count !== 1)
+          throw new ConflictException({
+            code: ErrorCode.PRODUCT_EDIT_STALE,
+            message:
+              'The product item was changed by someone else after it was loaded',
+          });
+      }
+      // Giá "trước" của lịch sử giá đọc trong transaction: đọc ở ngoài thì hai lần sửa đồng thời ghi sai giá cũ.
+      const before = await tx.productItem.findUniqueOrThrow({
+        where: { id: itemId },
+        select: { retailPrice: true, costPrice: true },
+      });
       await tx.productItem.update({
         where: { id: itemId },
         data: {
@@ -968,7 +1061,7 @@ export class ProductService {
       await recordPriceChange(tx, {
         tenantId,
         productItemId: itemId,
-        before: existing,
+        before,
         after: {
           retailPrice: dto.retailPrice,
           costPrice:

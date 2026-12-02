@@ -1,4 +1,4 @@
-import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
+import { Controller, Get, Param, Query, StreamableFile } from '@nestjs/common';
 import { ApiBearerAuth, ApiProduces, ApiTags } from '@nestjs/swagger';
 import { StatsService } from './stats.service';
 import { StatsReportsService } from './stats-reports.service';
@@ -13,6 +13,7 @@ import {
   CashflowQueryDto,
   InventoryStatsQueryDto,
   OrderPipelineQueryDto,
+  ProductItemSalesQueryDto,
   ReportExportQueryDto,
   RevenueByStaffEntriesQueryDto,
   RevenueByStaffQueryDto,
@@ -108,6 +109,17 @@ export class StatsController {
     @Query() query: TopProductsQueryDto,
   ) {
     return this.service.getTopProducts(user, query);
+  }
+
+  /** Lượng bán ra của một phiên bản theo ngày / tháng, cho biểu đồ ở màn chi tiết phiên bản. */
+  @Permissions('reports', 'read')
+  @Get('product-items/:id/sales')
+  productItemSales(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Query() query: ProductItemSalesQueryDto,
+  ) {
+    return this.reports.getProductItemSales(user, id, query);
   }
 
   @Permissions('reports', 'read')

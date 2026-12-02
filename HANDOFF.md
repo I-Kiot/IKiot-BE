@@ -1023,3 +1023,41 @@ Chủ dự án: thêm từng ngày một bất tiện; cần giao một ca cho n
 
 **Chưa kiểm chứng**
 - Chưa chạy unit / e2e, chưa gọi thử với tài khoản STAFF Thanh Xuân.
+
+## 2026-12-02 - Lượng bán ra của một phiên bản theo ngày / tháng
+
+- Route mới `GET /stats/product-items/:id/sales` (`reports:read`, `StatsReportsService.getProductItemSales`), cho biểu đồ ở màn chi tiết phiên bản hàng hoá mới của FE (`/products/[productId]/items/[itemId]`).
+  - Query: `fromDate`, `toDate`, `branchId` như các báo cáo khác, `groupBy` = `day` (mặc định) hoặc `month`. Không có theo giờ.
+  - Trả `{ groupBy, from, to, totals, series }`; mỗi mốc có `soldQuantity`, `returnedQuantity` (số dương) và `revenue`. Có đủ mọi mốc trong khoảng, mốc không bán thì là 0.
+- Đọc từ dòng sổ doanh thu (`sales_journal_lines`), cùng nguồn với `top-products`:
+  - Hàng trả ghi vào ngày trả, không sửa lại ngày bán.
+  - Món bán trong combo có số lượng nhưng doanh thu 0, vì doanh thu nằm ở dòng combo.
+- Phạm vi chi nhánh theo `orderScope`. Id phiên bản không thuộc shop trả 404 `PRODUCT_ITEM_NOT_FOUND`.
+- Không thêm quyền và không có migration.
+- `GET /orders` nhận thêm `productItemId`: chỉ trả các đơn có ít nhất một dòng là phiên bản đó (kể cả món trong combo). FE dùng cho bảng "Đơn hàng có mặt hàng này" ở cùng màn chi tiết phiên bản. Phạm vi chi nhánh vẫn theo quy tắc cũ của danh sách đơn.
+- `GET /products/items/:itemId/price-history` nhận thêm `fromDate` / `toDate`. `YYYY-MM-DD` là trọn ngày theo giờ Việt Nam (dùng `parseBoundary` của stats). FE dùng chung một bộ lọc ngày cho hai tab "Đơn hàng" / "Lịch sử giá".
+- Route mới `DELETE /products/:id/attributes/:attributeId?itemId=` (`products:update`) để xoá một thuộc tính của sản phẩm.
+  - Giá trị của thuộc tính trên phiên bản `itemId` bị xoá theo (FK cascade).
+  - Nếu phiên bản khác còn giá trị cho thuộc tính này thì trả 409 `PRODUCT_ATTRIBUTE_IN_USE` (mã mới), thân lỗi có `skus` (tối đa 5).
+  - Đơn đã đặt riêng không mất gì: `order_item_specs` giữ sẵn bản sao tên / đơn vị (FK SET NULL).
+  - FE dùng ở nút xoá trong bảng Thuộc tính của màn chi tiết phiên bản. FE tự chặn trước bằng dữ liệu phiên bản đang có.
+- Khoá lạc quan khi sửa hàng hoá / phiên bản: `PATCH /products/:id` và `PATCH /products/items/:itemId` nhận thêm `expectedUpdatedAt` (`updatedAt` của bản client đang xem).
+  - Trong transaction, việc đầu tiên là chiếm dòng bằng `updateMany` có điều kiện `updatedAt` còn khớp (`product-edit-claim.ts`), giống cách `OrderEditService` chiếm đơn.
+  - Không khớp thì trả 409 `PRODUCT_EDIT_STALE` (mã mới) và không ghi gì. Hai người vẫn xem bình thường; ai lưu sau trên bản cũ thì bị từ chối, không đè lên người lưu trước. Không có realtime cho hàng hoá.
+  - So theo khoảng một mili-giây: cột là `timestamptz(6)` nhưng JSON chỉ mang tới mili-giây.
+  - Không gửi `expectedUpdatedAt` thì vẫn như cũ (nhập file, app cũ).
+  - Giá "trước" của lịch sử giá giờ đọc trong transaction, sau bước chiếm dòng.
+  - FE gửi trường này từ form sửa hàng hoá, form sửa phiên bản và nút thêm thuộc tính nhanh.
+
+**Đã kiểm chứng**
+- e2e `stats-journal` 10/10, có thêm một ca: bán tháng 9, trả tháng 10, đủ mốc tháng 8 trống, theo ngày, và id lạ trả 404.
+- eslint sạch ở file đã sửa. `check-permissions` qua.
+- `tsc` và unit test chỉ còn các lỗi có sẵn trên `dev` (8 file `*.excel.spec.ts`, 57 test fail cả trước khi sửa).
+- Gọi thử route trên BE local bằng tài khoản chủ shop: trả đúng 12 mốc tháng; id lạ trả 404.
+- e2e `order-journey` 15/15, có thêm kiểm tra lọc `productItemId` (đúng đơn của sofa; id lạ ra danh sách rỗng). Gọi thử trên BE local: 2/3 đơn có phiên bản đó.
+- e2e `smoke` 57/57, có thêm ca lọc lịch sử giá theo ngày: hôm nay có 2 lần đổi, đến hôm qua có 0. Gọi thử trên BE local cũng ra đúng như vậy.
+- e2e `smoke` 58/58, có thêm ca xoá thuộc tính: phiên bản khác còn dùng thì 409; xoá giá trị ở phiên bản kia rồi thì xoá được; thuộc tính đã xoá thì 404.
+- e2e `smoke` 59/59, có thêm ca khoá lạc quan: lưu trên bản cũ thì 409; tải lại rồi lưu thì được; hai lần lưu đồng thời trên cùng một bản thì đúng một lần thắng; sản phẩm cũng vậy; không gửi trường này thì vẫn lưu được.
+
+**Chưa kiểm chứng**
+- Chưa chạy toàn bộ `test:e2e` và `pnpm run build`.
