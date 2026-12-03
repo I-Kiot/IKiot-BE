@@ -45,6 +45,7 @@ import {
 import { ErrorCode } from '../../common/errors/error-codes';
 import { paginate, skipFor } from '../../common/utils/pagination';
 import { can } from '../../common/utils/permission';
+import { narrowToScope } from '../../common/utils/scope-filter';
 import {
   REFERENCE_PREFIX,
   generateReference,
@@ -173,9 +174,14 @@ export class OrderReturnService {
 
   async findAll(user: AuthUser, tenantId: string, query: QueryOrderReturnDto) {
     const scope = this.orders.branchScope(user);
+    const branchId = narrowToScope(
+      scope.branchId,
+      query.branchId,
+      'You can only view returns for your own branch',
+    );
     const where: Prisma.OrderReturnWhereInput = {
       tenantId,
-      order: { ...scope },
+      order: branchId ? { branchId } : {},
     };
     if (query.status) where.status = query.status;
     if (query.orderId) where.orderId = query.orderId;
