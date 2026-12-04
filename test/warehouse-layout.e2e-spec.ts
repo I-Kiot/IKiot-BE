@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaModule } from './../src/prisma/prisma.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { WarehouseLayoutsService } from './../src/modules/warehouse-layouts/warehouse-layouts.service';
+import { WarehouseOccupancyService } from './../src/modules/warehouse-layouts/warehouse-occupancy.service';
 import { RackTemplatesService } from './../src/modules/warehouse-layouts/rack-templates.service';
 import { ErrorCode } from './../src/common/errors/error-codes';
 import { SystemRole } from './../src/common/constants/system-role';
@@ -14,6 +15,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
   let prisma: PrismaService;
   let service: WarehouseLayoutsService;
   let templates: RackTemplatesService;
+  let occ: WarehouseOccupancyService;
 
   const tenantId = randomUUID();
   const otherTenantId = randomUUID();
@@ -44,12 +46,17 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [PrismaModule],
-      providers: [WarehouseLayoutsService, RackTemplatesService],
+      providers: [
+        WarehouseLayoutsService,
+        RackTemplatesService,
+        WarehouseOccupancyService,
+      ],
     }).compile();
     await moduleRef.init();
     prisma = moduleRef.get(PrismaService);
     service = moduleRef.get(WarehouseLayoutsService);
     templates = moduleRef.get(RackTemplatesService);
+    occ = moduleRef.get(WarehouseOccupancyService);
     await prisma.tenant.createMany({
       data: [
         { id: tenantId, name: 'layout-e2e' },
@@ -76,6 +83,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
       .deleteMany({ where: { tenantId: tenants } })
       .catch(() => undefined);
     await prisma.stockUnit.deleteMany({ where: { tenantId: tenants } });
+    await prisma.skuPlacement.deleteMany({ where: { tenantId: tenants } });
     await prisma.inventoryLot.deleteMany({ where: { tenantId: tenants } });
     await prisma.productItem.deleteMany({ where: { tenantId: tenants } });
     await prisma.product.deleteMany({ where: { tenantId: tenants } });
@@ -406,5 +414,205 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     ).rejects.toMatchObject({
       response: { code: ErrorCode.STORAGE_NODE_CODE_TAKEN },
     });
+  });
+
+  it('computes occupancy, unplaced units, search, contents and placements', async () => {
+    const mkItem = async (name: string, sku: string) => {
+      const productId = randomUUID();
+      const id = randomUUID();
+      await prisma.product.create({ data: { id: productId, tenantId, name } });
+      await prisma.productItem.create({
+        data: {
+          id,
+          tenantId,
+          productId,
+          productName: name,
+          sku,
+          productCode: `PC-${id}`,
+          retailPrice: 1000,
+          costPrice: 50,
+        },
+      });
+      return id;
+    };
+    const itemA = await mkItem('Ghế gỗ', 'OCC-A');
+    const itemB = await mkItem('Tủ sắt', 'OCC-B');
+    const lotIds: Record<string, string> = {};
+    for (const itemId of [itemA, itemB]) {
+      lotIds[itemId] = randomUUID();
+      await prisma.inventoryLot.create({
+        data: {
+          id: lotIds[itemId],
+          tenantId,
+          locationId: locA,
+          productItemId: itemId,
+          sourceType: 'SUPPLIER',
+          unitCost: 100,
+          receivedQuantity: 5,
+          remainingQuantity: 5,
+          receivedAt: new Date(),
+        },
+      });
+    }
+    const zone1 = await service.createNode(owner, tenantId, locA, {
+      type: 'FLOOR_ZONE',
+      code: 'OC-F1',
+      posX: 0,
+      posY: 0,
+      width: 2,
+      depth: 2,
+      capacity: 10,
+    });
+    const zone2 = await service.createNode(owner, tenantId, locA, {
+      type: 'FLOOR_ZONE',
+      code: 'OC-F2',
+      posX: 3,
+      posY: 0,
+      width: 2,
+      depth: 2,
+    });
+    const mkUnit = (
+      itemId: string,
+      no: number,
+      nodeId: string | null,
+      over: Record<string, unknown> = {},
+    ) =>
+      prisma.stockUnit.create({
+        data: {
+          tenantId,
+          productItemId: itemId,
+          serialCode: `OCC-${itemId === itemA ? 'A' : 'B'}-U${no}`,
+          unitNo: no,
+          lotId: lotIds[itemId],
+          locationId: locA,
+          storageNodeId: nodeId,
+          receivedAt: new Date(),
+          lastMovedAt: new Date(),
+          ...over,
+        },
+      });
+    await mkUnit(itemA, 1, zone1.id);
+    await mkUnit(itemA, 2, zone1.id, { isSellable: false });
+    await mkUnit(itemB, 1, zone1.id);
+    await mkUnit(itemB, 2, null);
+    await mkUnit(itemB, 3, zone2.id, { status: 'SOLD', locationId: null });
+
+    // Placement trên kệ (không chứa hàng) bị từ chối
+    const rack = await service.createRack(owner, tenantId, locA, {
+      code: 'OC-R1',
+      posX: 10,
+      posY: 10,
+      spec: {
+        rackType: 'SHELVING',
+        bays: 1,
+        levels: 1,
+        slotsPerBay: 1,
+        sides: 1,
+        bayWidth: 1,
+        depth: 1,
+        levelHeights: [1],
+      },
+    });
+    await expect(
+      occ.upsertPlacement(owner, tenantId, rack.rack.id, itemA, {
+        quantity: 1,
+      }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_NOT_HOLDING },
+    });
+    const p1 = await occ.upsertPlacement(owner, tenantId, zone1.id, itemA, {
+      quantity: 3,
+      isDefault: true,
+    });
+    expect(p1).toMatchObject({ sku: 'OCC-A', quantity: 3, isDefault: true });
+    // isDefault chuyển sang ô khác; sửa số lượng không đụng isDefault
+    const p2 = await occ.upsertPlacement(owner, tenantId, zone2.id, itemA, {
+      isDefault: true,
+    });
+    expect(p2).toMatchObject({ quantity: null, isDefault: true });
+    const keep = await occ.upsertPlacement(owner, tenantId, zone1.id, itemA, {
+      quantity: 4,
+    });
+    expect(keep).toMatchObject({ quantity: 4, isDefault: false });
+    await expect(
+      occ.upsertPlacement(owner, tenantId, zone1.id, randomUUID(), {}),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.PRODUCT_ITEM_NOT_FOUND },
+    });
+
+    const o = await occ.occupancy(owner, tenantId, locA);
+    expect(o.unplacedUnits).toBe(1);
+    const n1 = o.nodes.find((n) => n.nodeId === zone1.id)!;
+    expect(n1).toMatchObject({
+      unitCount: 3,
+      damagedCount: 1,
+      placementQty: 4,
+      skuCount: 2,
+      capacity: 10,
+    });
+    expect(n1.fill).toBeCloseTo(0.7);
+    const n2 = o.nodes.find((n) => n.nodeId === zone2.id)!;
+    expect(n2).toMatchObject({ unitCount: 0, placementQty: 0, skuCount: 1 });
+    expect(n2.fill).toBeNull();
+
+    // Tìm serial (không phân biệt hoa thường, theo đầu mã), SKU và tên
+    const bySerial = await occ.search(owner, tenantId, locA, 'occ-b-u1');
+    expect(bySerial.matches).toEqual([
+      expect.objectContaining({
+        nodeId: zone1.id,
+        kind: 'UNIT',
+        serialCode: 'OCC-B-U1',
+        sku: 'OCC-B',
+        quantity: 1,
+      }),
+    ]);
+    const byName = await occ.search(owner, tenantId, locA, 'ghế');
+    expect(byName.matches.filter((m) => m.kind === 'UNIT')).toHaveLength(2);
+    expect(byName.matches.filter((m) => m.kind === 'PLACEMENT')).toHaveLength(
+      2,
+    );
+    const none = await occ.search(owner, tenantId, locA, 'khong-co-gi');
+    expect(none.matches).toHaveLength(0);
+
+    // Contents của ô; của cha thì gồm cả con
+    const c = await occ.contents(owner, tenantId, zone1.id);
+    expect(c.node.id).toBe(zone1.id);
+    expect(c.units.map((u) => u.serialCode)).toEqual([
+      'OCC-A-U1',
+      'OCC-A-U2',
+      'OCC-B-U1',
+    ]);
+    expect(c.placements).toHaveLength(1);
+    const area = await service.createNode(owner, tenantId, locA, {
+      type: 'AREA',
+      code: 'OC-AREA',
+      posX: 20,
+      posY: 20,
+      width: 5,
+      depth: 5,
+    });
+    const child = await service.createNode(owner, tenantId, locA, {
+      type: 'FLOOR_ZONE',
+      parentId: area.id,
+      code: 'OC-F3',
+      posX: 20,
+      posY: 20,
+      width: 1,
+      depth: 1,
+    });
+    await mkUnit(itemA, 3, child.id);
+    const ca = await occ.contents(owner, tenantId, area.id);
+    expect(ca.units.map((u) => u.serialCode)).toEqual(['OCC-A-U3']);
+
+    // Quyền theo nơi và xoá placement
+    await expect(occ.occupancy(staffB, tenantId, locA)).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_LAYOUT_LOCATION_DENIED },
+    });
+    await occ.removePlacement(owner, tenantId, zone1.id, itemA);
+    await expect(
+      occ.removePlacement(owner, tenantId, zone1.id, itemA),
+    ).rejects.toMatchObject({ status: 404 });
+    const after = await occ.contents(owner, tenantId, zone1.id);
+    expect(after.placements).toHaveLength(0);
   });
 });

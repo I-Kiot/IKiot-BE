@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { RackTemplatesController } from './rack-templates.controller';
 import { RackTemplatesService } from './rack-templates.service';
 import { StorageNodesController } from './storage-nodes.controller';
+import { WarehouseOccupancyService } from './warehouse-occupancy.service';
 import { WarehouseLayoutsController } from './warehouse-layouts.controller';
 import { WarehouseLayoutsService } from './warehouse-layouts.service';
 
@@ -11,7 +12,15 @@ import { WarehouseLayoutsService } from './warehouse-layouts.service';
     WarehouseLayoutsController,
     StorageNodesController,
   ],
-  providers: [RackTemplatesService, WarehouseLayoutsService],
-  exports: [RackTemplatesService, WarehouseLayoutsService],
+  providers: [
+    RackTemplatesService,
+    WarehouseLayoutsService,
+    WarehouseOccupancyService,
+  ],
+  exports: [
+    RackTemplatesService,
+    WarehouseLayoutsService,
+    WarehouseOccupancyService,
+  ],
 })
 export class WarehouseLayoutsModule {}

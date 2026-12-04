@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Post,
   Put,
+  Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -21,13 +22,44 @@ import {
 } from './dto/warehouse-layout.dto';
 import { WarehouseLayoutChanges } from './warehouse-layouts.change-template';
 import { WarehouseLayoutsService } from './warehouse-layouts.service';
+import { WarehouseOccupancyService } from './warehouse-occupancy.service';
+import { SearchLayoutDto } from './dto/placement.dto';
 
 /** Mặt bằng của kho / chi nhánh: xem, sửa kích thước, sắp xếp, thêm vị trí và kệ. */
 @ApiTags('warehouse-layouts')
 @ApiBearerAuth('bearer')
 @Controller('warehouse-layouts')
 export class WarehouseLayoutsController {
-  constructor(private readonly service: WarehouseLayoutsService) {}
+  constructor(
+    private readonly service: WarehouseLayoutsService,
+    private readonly occupancy: WarehouseOccupancyService,
+  ) {}
+
+  /** Độ đầy từng ô và số chiếc chưa cất của địa điểm. */
+  @Permissions('warehouse_layout', 'read')
+  @Get(':locationId/occupancy')
+  getOccupancy(
+    @CurrentUser() user: AuthUser,
+    @Param('locationId', ParseUUIDPipe) locationId: string,
+  ) {
+    return this.occupancy.occupancy(user, requireTenantId(user), locationId);
+  }
+
+  /** Tìm serial / SKU / mã hàng / tên, trả các ô chứa. */
+  @Permissions('warehouse_layout', 'read')
+  @Get(':locationId/search')
+  search(
+    @CurrentUser() user: AuthUser,
+    @Param('locationId', ParseUUIDPipe) locationId: string,
+    @Query() query: SearchLayoutDto,
+  ) {
+    return this.occupancy.search(
+      user,
+      requireTenantId(user),
+      locationId,
+      query.q,
+    );
+  }
 
   @Permissions('warehouse_layout', 'read')
   @Get(':locationId')

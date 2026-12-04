@@ -73,4 +73,11 @@ export const WarehouseLayoutChanges = {
     extract: deletedNodeTarget,
     summary: ({ actor, code }) => `${actor} vừa xoá vị trí kho${where(code)}`,
   },
+  placementChanged: {
+    action: ChangeAction.STORAGE_PLACEMENT_CHANGED,
+    subject: ChangeResource.WAREHOUSE_LAYOUTS,
+    quiet: true,
+    extract: ({ params }) => ({ subjectId: params.id ?? null, code: null }),
+    summary: ({ actor }) => `${actor} vừa sửa nơi để hàng trong sơ đồ kho`,
+  },
 } satisfies Record<string, ChangeSpec>;
