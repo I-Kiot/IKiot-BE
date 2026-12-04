@@ -96,6 +96,9 @@ model Tenant {
   stockUnits      StockUnit[]
   stockUnitEvents StockUnitEvent[]
 
+  storageLayouts StorageLayout[]
+  rackTemplates  RackTemplate[]
+
   @@map("tenants")
 }
 
@@ -442,6 +445,7 @@ model Location {
   stockUnits            StockUnit[]
   stockUnitEventsFrom   StockUnitEvent[]           @relation("StockUnitEventFrom")
   stockUnitEventsTo     StockUnitEvent[]           @relation("StockUnitEventTo")
+  storageLayout         StorageLayout?
 
   @@index([tenantId, type])
   @@map("locations")
@@ -872,7 +876,7 @@ model InventoryLot {
   @@map("inventory_lots")
 }
 
-/// Vị trí lưu trong kho dạng cây (khu → dãy → kệ → tầng → ô). Chưa dùng ở Phase 1.
+/// Vị trí lưu trong kho dạng cây (khu → dãy → kệ → tầng → ô), kèm hình học để vẽ sơ đồ kho 2D/3D.
 model StorageNode {
   id         String        @id @default(uuid())
   tenantId   String        @map("tenant_id")
@@ -883,19 +887,29 @@ model StorageNode {
   parent     StorageNode?  @relation("StorageNodeParent", fields: [parentId], references: [id], onDelete: Restrict)
   children   StorageNode[] @relation("StorageNodeParent")
 
-  type   String // AREA | AISLE | RACK | LEVEL | BIN | DISPLAY_ZONE (khu, dãy, kệ, tầng, ô, khu trưng bày)
+  type   String // AREA | AISLE | RACK | LEVEL | BIN | FLOOR_ZONE | DISPLAY_ZONE (khu, dãy, kệ, tầng, ô, khu để sàn, khu trưng bày)
   code   String // mã in nhãn, vd. A-03-R2-L1-B04
   name   String?
   status String  @default("ACTIVE") // ACTIVE | INACTIVE | DELETED
 
   pickSequence Int? @map("pick_sequence") // thứ tự đi lấy hàng
 
-  // toạ độ trên sơ đồ kho
+  // Hình học tính bằng mét, so với khung của nút cha (nút gốc: so với góc mặt bằng kho).
   posX     Float? @map("pos_x")
   posY     Float? @map("pos_y")
+  posZ     Float? @map("pos_z") // cao độ đáy (LEVEL / BIN)
   width    Float?
-  height   Float?
+  depth    Float? // kích thước theo trục Y mặt bằng (cột `height` cũ chuyển sang đây)
+  height   Float? // chiều cao đứng
   rotation Float?
+
+  capacity   Int?          @map("capacity") // sức chứa (số chiếc) của BIN / FLOOR_ZONE / DISPLAY_ZONE; null = không giới hạn
+  templateId String?       @map("template_id")
+  template   RackTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  rackSpec   Json?         @map("rack_spec") // RACK: bản chụp thông số lúc sinh, nguồn để vẽ khung kệ
+  bayIndex   Int?          @map("bay_index")
+  levelIndex Int?          @map("level_index")
+  slotIndex  Int?          @map("slot_index")
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -909,7 +923,52 @@ model StorageNode {
 
   @@unique([locationId, code])
   @@index([tenantId, locationId, type])
+  @@index([templateId])
   @@map("storage_nodes")
+}
+
+/// Mặt bằng của một địa điểm (kho hoặc chi nhánh / showroom).
+model StorageLayout {
+  id          String   @id @default(uuid())
+  tenantId    String   @map("tenant_id")
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  locationId  String   @unique @map("location_id")
+  location    Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  width       Float // m, trục X
+  depth       Float // m, trục Y
+  height      Float    @default(6)
+  gridStep    Float    @default(0.5) @map("grid_step")
+  version     Int      @default(1) // khoá lạc quan cho trình sửa 2D
+  updatedById String?  @map("updated_by")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("storage_layouts")
+}
+
+/// Kiểu kệ dùng lại được; tạo kệ từ mẫu sẽ chụp thông số vào StorageNode.rackSpec.
+model RackTemplate {
+  id           String        @id @default(uuid())
+  tenantId     String        @map("tenant_id")
+  tenant       Tenant        @relation(fields: [tenantId], references: [id])
+  name         String
+  rackType     String        @map("rack_type") // SELECTIVE_PALLET | SHELVING | CANTILEVER
+  bays         Int
+  levels       Int
+  slotsPerBay  Int           @default(1) @map("slots_per_bay")
+  bayWidth     Float         @map("bay_width")
+  depth        Float
+  levelHeights Float[]       @map("level_heights") // chiều cao từng tầng, độ dài = levels
+  sides        Int           @default(1) // 2 = kệ hai mặt / cantilever hai phía
+  binCapacity  Int?          @map("bin_capacity")
+  color        String?
+  status       String        @default("ACTIVE")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  racks        StorageNode[]
+
+  @@unique([tenantId, name])
+  @@map("rack_templates")
 }
 
 /// SKU được để ở vị trí kho nào (vị trí mặc định / nhiều vị trí). Chưa dùng ở Phase 1.

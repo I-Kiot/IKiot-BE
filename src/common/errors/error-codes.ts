@@ -562,6 +562,27 @@ export const ErrorCode = {
   STOCK_UNIT_TRACKING_UNSUPPORTED: 'STOCK_UNIT_TRACKING_UNSUPPORTED',
   /** Bật theo dõi sẽ sinh quá nhiều chiếc trong một lần (trên 5000). */
   STOCK_UNIT_OPENING_TOO_LARGE: 'STOCK_UNIT_OPENING_TOO_LARGE',
+
+  /** Không tìm thấy vị trí kho (node). */
+  STORAGE_NODE_NOT_FOUND: 'STORAGE_NODE_NOT_FOUND',
+  /** Mã vị trí đã có trong địa điểm này. */
+  STORAGE_NODE_CODE_TAKEN: 'STORAGE_NODE_CODE_TAKEN',
+  /** Vị trí còn chiếc / hàng đặt, không sửa hoặc xoá được. */
+  STORAGE_NODE_NOT_EMPTY: 'STORAGE_NODE_NOT_EMPTY',
+  /** Vị trí không phải loại chứa hàng (BIN / FLOOR_ZONE / DISPLAY_ZONE). */
+  STORAGE_NODE_NOT_HOLDING: 'STORAGE_NODE_NOT_HOLDING',
+  /** Vị trí thuộc địa điểm khác với địa điểm đang thao tác. */
+  STORAGE_NODE_WRONG_LOCATION: 'STORAGE_NODE_WRONG_LOCATION',
+  /** Vị trí đã đầy, vượt sức chứa. */
+  STORAGE_NODE_FULL: 'STORAGE_NODE_FULL',
+  /** Sơ đồ đã được người khác sửa trước (lệch version). */
+  STORAGE_LAYOUT_STALE: 'STORAGE_LAYOUT_STALE',
+  /** Người dùng không được thao tác sơ đồ của địa điểm này. */
+  STORAGE_LAYOUT_LOCATION_DENIED: 'STORAGE_LAYOUT_LOCATION_DENIED',
+  /** Không tìm thấy mẫu kệ. */
+  RACK_TEMPLATE_NOT_FOUND: 'RACK_TEMPLATE_NOT_FOUND',
+  /** Thông số mẫu kệ không hợp lệ. */
+  RACK_TEMPLATE_INVALID: 'RACK_TEMPLATE_INVALID',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

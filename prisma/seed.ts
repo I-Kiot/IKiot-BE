@@ -279,6 +279,14 @@ const CATALOG: Record<
       move: 'Cất hoặc chuyển từng chiếc giữa các ô kho.',
     },
   },
+  warehouse_layout: {
+    actions: ['read', 'update'],
+    label: 'Sơ đồ kho',
+    descriptions: {
+      read: 'Xem sơ đồ kho, vị trí và mức lấp đầy tại nơi mình làm việc.',
+      update: 'Sửa mặt bằng, kệ, ô và vị trí hàng trên sơ đồ kho.',
+    },
+  },
   subscriptions: {
     actions: ['read', 'update', 'manage'],
     label: 'Gói dịch vụ',
