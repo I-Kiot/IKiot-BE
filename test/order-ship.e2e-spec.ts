@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
@@ -204,6 +205,7 @@ describe('Shipments – POST /shipments, PATCH /shipments/:id/driver, POST /orde
       providers: [
         InvoiceService,
         InventoryService,
+        StockUnitLedger,
         FulfillmentService,
         ShipmentService,
         ShipmentDeliveryService,

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
 import { assertMoneyInvariants } from './helpers/money-invariants';
@@ -137,6 +138,7 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
         OrderRemittanceService,
         CustomerService,
         InventoryService,
+        StockUnitLedger,
         FulfillmentService,
         ShipmentService,
         ShipmentDeliveryService,
