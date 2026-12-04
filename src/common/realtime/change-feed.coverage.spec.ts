@@ -17,6 +17,7 @@ import { StockMovementController } from '../../modules/stock-movement-requests/s
 import { OrderReturnController } from '../../modules/order-returns/order-returns.controller';
 import { InventoryController } from '../../modules/inventories/inventories.controller';
 import { RackTemplatesController } from '../../modules/warehouse-layouts/rack-templates.controller';
+import { StockUnitsController } from '../../modules/stock-units/stock-units.controller';
 import { EMITS_CHANGE_KEY } from './emits-change.decorator';
 
 type Controller = { name: string; prototype: object };
@@ -33,6 +34,7 @@ const CONTROLLERS: readonly Controller[] = [
   OrderReturnController,
   InventoryController,
   RackTemplatesController,
+  StockUnitsController,
 ];
 
 const WRITES = new Set<RequestMethod>([

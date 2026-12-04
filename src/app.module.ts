@@ -30,6 +30,7 @@ import { SepayTransactionModule } from './modules/sepay-transactions/sepay-trans
 import { CategoryModule } from './modules/categories/categories.module';
 import { CustomerModule } from './modules/customers/customers.module';
 import { HolidayModule } from './modules/holidays/holidays.module';
+import { StockUnitsModule } from './modules/stock-units/stock-units.module';
 import { WarehouseLayoutsModule } from './modules/warehouse-layouts/warehouse-layouts.module';
 import { InventoryModule } from './modules/inventories/inventories.module';
 import { NotificationModule } from './modules/notifications/notifications.module';
@@ -78,6 +79,7 @@ import { SentryModule } from '@sentry/nestjs/setup';
     CustomerModule,
     HolidayModule,
     WarehouseLayoutsModule,
+    StockUnitsModule,
     InventoryModule,
     NotificationModule,
     OrderModule,

@@ -15,6 +15,7 @@ export const ChangeResource = {
   STOCK_MOVEMENTS: 'stock-movements',
   ORDER_RETURNS: 'order-returns',
   WAREHOUSE_LAYOUTS: 'warehouse-layouts',
+  STOCK_UNITS: 'stock-units',
 } as const;
 
 export type ChangeResource =
@@ -97,6 +98,15 @@ export const ChangeAction = {
   RETURN_REPLACEMENT_LINKED: 'RETURN_REPLACEMENT_LINKED',
   // Mẫu kệ của sơ đồ kho
   RACK_TEMPLATE_CHANGED: 'RACK_TEMPLATE_CHANGED',
+  // Theo dõi từng chiếc (serial)
+  STOCK_UNIT_TRACKING_CHANGED: 'STOCK_UNIT_TRACKING_CHANGED',
+  STOCK_UNITS_MOVED: 'STOCK_UNITS_MOVED',
+  // Sơ đồ kho
+  WAREHOUSE_LAYOUT_UPDATED: 'WAREHOUSE_LAYOUT_UPDATED',
+  STORAGE_NODE_CREATED: 'STORAGE_NODE_CREATED',
+  STORAGE_NODE_UPDATED: 'STORAGE_NODE_UPDATED',
+  STORAGE_NODE_DELETED: 'STORAGE_NODE_DELETED',
+  STORAGE_PLACEMENT_CHANGED: 'STORAGE_PLACEMENT_CHANGED',
 } as const;
 
 export type ChangeAction = (typeof ChangeAction)[keyof typeof ChangeAction];
