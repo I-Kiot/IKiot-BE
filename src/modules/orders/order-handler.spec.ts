@@ -138,26 +138,24 @@ describe('assigneeClaim', () => {
 });
 
 describe('reassignAccess', () => {
-  const order = { assigneeId: 'assignee-1' };
-
   it('lets the shop owner hand any order to someone else', () => {
     const owner = { ...staff([]), systemRole: SystemRole.TENANT_OWNER };
-    expect(reassignAccess(owner, order)).toBe('OWNER');
+    expect(reassignAccess(owner)).toBe('OWNER');
   });
 
-  it('lets the person in charge hand it on without orders:update', () => {
-    expect(reassignAccess(staff([], 'assignee-1'), order)).toBe('ASSIGNEE');
+  it('does not let the person in charge hand it on without orders:update', () => {
+    expect(reassignAccess(staff([], 'assignee-1'))).toBeNull();
   });
 
   it('lets someone holding orders:update do it, and nobody else', () => {
-    expect(reassignAccess(staff(['orders:update']), order)).toBe('PERMISSION');
-    expect(reassignAccess(staff(['orders:read']), order)).toBeNull();
-    expect(reassignAccess(staff([]), { assigneeId: null })).toBeNull();
+    expect(reassignAccess(staff(['orders:update']))).toBe('PERMISSION');
+    expect(reassignAccess(staff(['orders:read']))).toBeNull();
+    expect(reassignAccess(staff([]))).toBeNull();
   });
 
   it('refuses with ORDER_STEP_DENIED', () => {
     try {
-      assertReassignAccess(staff(['orders:pack']), order);
+      assertReassignAccess(staff(['orders:pack']));
       throw new Error('expected a refusal');
     } catch (error) {
       expect(error).toBeInstanceOf(ForbiddenException);

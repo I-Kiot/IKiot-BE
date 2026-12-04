@@ -164,7 +164,7 @@ export class ShipmentDeliveryService {
       ],
     };
 
-    const [total, rows, counts, collected] = await Promise.all([
+    const [total, rows, counts, collected, unremitted] = await Promise.all([
       this.prisma.shipment.count({ where }),
       this.prisma.shipment.findMany({
         where,
@@ -183,6 +183,18 @@ export class ShipmentDeliveryService {
           tenantId,
           kind: PaymentKind.BALANCE,
           status: PaymentRecordStatus.PAID,
+          collectedById: user.userId,
+          ...(window ? { createdAt: window } : {}),
+        },
+        _sum: { amount: true },
+      }),
+      // Tiền mặt shipper thu mà chủ shop chưa xác nhận nhận. Không lấy thu hộ trừ đã nộp: tiền QR cũng nằm trong thu hộ nhưng không qua tay shipper.
+      this.prisma.payment.aggregate({
+        where: {
+          tenantId,
+          kind: PaymentKind.BALANCE,
+          status: PaymentRecordStatus.PAID,
+          remittanceStatus: RemittanceStatus.PENDING,
           collectedById: user.userId,
           ...(window ? { createdAt: window } : {}),
         },
@@ -228,6 +240,7 @@ export class ShipmentDeliveryService {
       returned: countOf(ShipmentStatus.RETURNED),
       cancelled: countOf(ShipmentStatus.CANCELLED),
       collectedTotal: Number(collected._sum.amount ?? 0),
+      unremittedTotal: Number(unremitted._sum.amount ?? 0),
     };
 
     const data = rows.map((row) => ({

@@ -149,6 +149,11 @@ export class QueryOrderReturnDto extends PaginationQueryDto {
   @IsUUID()
   orderId?: string;
 
+  /** Chi nhánh bán của đơn gốc; chỉ thu hẹp phạm vi của người gọi, như `GET /orders`. */
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
+
   @IsOptional()
   @IsString()
   search?: string;
