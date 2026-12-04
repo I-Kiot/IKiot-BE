@@ -5,6 +5,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { writeItemDetails } from '../src/modules/products/product-attributes';
 import { ProductType } from '../src/common/constants/product-status';
 import { InventoryService } from '../src/modules/inventories/inventories.service';
+import { StockUnitLedger } from '../src/modules/stock-units/stock-unit-ledger.service';
 import type { PrismaService } from '../src/prisma/prisma.service';
 import type { NotificationService } from '../src/modules/notifications/notifications.service';
 import {
@@ -20,6 +21,7 @@ const prisma = new PrismaClient({ adapter });
 const inventory = new InventoryService(
   prisma as unknown as PrismaService,
   {} as NotificationService,
+  new StockUnitLedger(prisma as unknown as PrismaService),
 );
 
 const OWNER_PHONE = '0981189856';
