@@ -1092,3 +1092,51 @@ Nhánh `feat/location-filters-shipper-permissions` ở cả BE và FE (base `dev
 - Chưa chạy unit test (đã sửa `order-handler.spec.ts` theo quy tắc mới) và e2e, chưa `pnpm run build`.
 - Chưa mở trên trình duyệt: màn shipper, các màn bị ẩn với tài khoản STAFF, ô phụ trách.
 - App mobile chưa vẽ hàng trong kiện / phần tiền dù API đã có.
+
+## 2026-12-04 - Theo dõi từng chiếc (serial) và sơ đồ kho 2D / 3D
+
+Nhánh `feat/hungld-stock-units-warehouse-layout` ở cả BE và FE (tách từ `feat/hungld-product-item-detail`, đã merge `origin/dev`). Plan đầy đủ: `~/Desktop/Personal/plans/stock-units-warehouse/plan.md`.
+
+**Đã làm**
+
+BE
+- Migration `20261205100000_stock_units`: `product_items.tracking_mode` (NONE | SERIAL), `unit_seq`; bảng `stock_units` (một dòng một chiếc, có `unit_no`, `lot_id`, `location_id`, `storage_node_id`, `status`, `transfer_count`), `stock_unit_events` (chỉ ghi thêm, trigger chặn UPDATE), `stock_movement_item_units` (chiếc nào đi trên dòng phiếu chuyển). Quyền `stock_units:read|manage|move`.
+- Migration `20261205110000_warehouse_layout`: `storage_nodes` thêm `pos_z`, `depth`, `capacity`, `template_id`, `rack_spec`, `bay/level/slot_index`, loại `FLOOR_ZONE` (cột `height` cũ chuyển sang `depth`); bảng `storage_layouts`, `rack_templates`. Quyền `warehouse_layout:read|update`.
+- `InventoryService` nhận `pinnedLots` (rút đúng lô của các chiếc đã chọn) và `pinnedOrigins` + `trace` (trả hàng về đúng lô gốc / biết lô đích). Không truyền thì hành vi cũ.
+- Module `stock-units`: `StockUnitLedger` (takeUnits, leave, pack, unpack, restore, split, mint) gắn vào mọi luồng làm đổi số còn lại của lô: nhập NCC, nhận xưởng, tồn đầu kỳ, kiểm kê, xuất / nhận / huỷ chuyển kho, đóng gói, huỷ đơn đã đóng gói, giao vận chuyển, giao tại quầy, bán quầy, huỷ / trả đơn quầy, kiểm hàng hoàn, đánh dấu hỏng / sửa xong / huỷ hỏng.
+- API: `GET /stock-units` (lọc nơi, ô, trạng thái, phiếu, `unplaced`), `GET /stock-units/:id` và `/by-serial/:serial` (kèm `events[]`, `path[]`), `PUT /stock-units/items/:id/tracking` (bật thì sinh chiếc OPENING cho tồn hiện có), `POST /stock-units/move` (cất / đổi ô). `ship` / `receive` phiếu chuyển, `pack`, kiểm hàng hoàn, route hàng hỏng nhận thêm `serials`.
+- Module `warehouse-layouts`: mẫu kệ (`/rack-templates`), mặt bằng, sắp xếp có khoá `version`, tạo khu / kệ (tự sinh tầng + ô), dựng lại kệ, xoá mềm, độ đầy, tìm serial / SKU, hàng trong ô, placement SKU trong ô.
+- Seed demo (`seed-fashion`, `seed-c6-pack`) truyền thêm `StockUnitLedger` vào `InventoryService`.
+
+FE
+- Màn chi tiết phiên bản: khối "Từng chiếc (serial)" dưới "Đơn hàng có mặt hàng này / Lịch sử giá": bảng, lọc, timeline đường đi, bật / tắt theo dõi, in tem QR (50×30 mm / A4 3×8), đánh dấu hỏng / sửa / huỷ từng chiếc, chuyển ô.
+- Phiếu chuyển kho: ô quét serial khi xuất và nhận, danh sách chiếc (đã nhận / thất lạc / tự gán); phiếu nhập có "In nhãn chiếc mới".
+- Menu "Sơ đồ kho" (`/exchange/warehouse-layout`): sửa mặt bằng 2D (SVG, kéo / xoay / snap / báo chồng lấn), mẫu kệ, đặt kệ / khu, in nhãn ô, xem 3D (react-three-fiber, tô màu ô theo độ đầy), tìm serial / SKU làm sáng ô và bay camera tới, panel hàng trong ô.
+- Menu "Cất hàng / đổi ô" (`/exchange/putaway`): quét mã ô rồi quét chiếc, tab "Chiếc chưa cất".
+- Gói mới: `three`, `@react-three/fiber`, `@react-three/drei`, `qrcode`.
+
+**Quyết định** (đã chốt với chủ dự án)
+- Chỉ SKU bật `SERIAL` mới có chiếc. Mã chiếc `<SKU>-U<stt>` (SKU trống thì mã hàng), không đệm số, đếm tiếp qua mọi lô, không đổi khi SKU đổi.
+- Không quét serial ở bước nào thì không chặn: BE tự chọn chiếc theo FIFO và ghi `autoAssigned` (như Odoo tự giữ serial / SAP mức "automatic"). Giai đoạn sau mới có cờ bắt buộc quét theo SKU.
+- Lô vẫn là nguồn số lượng và giá vốn. Bất biến: số chiếc IN_STOCK + PACKED của một lô = `remaining_quantity` (`test/helpers/stock-unit-invariants.ts`).
+- Tắt theo dõi khi còn chiếc đang hoạt động → 409 `STOCK_UNIT_TRACKING_IN_USE`. Bật cho combo / dịch vụ → 409.
+- Đóng gói xong chiếc rời ô. Kiểm hàng hoàn đưa chiếc về IN_STOCK (hỏng thì sang lô hỏng); `RETURNED` chưa dùng.
+- Nhận chuyển kho không gửi serial: BE tự chọn đủ `receivedQuantity`, phần còn lại thành LOST.
+- Sơ đồ kho có ở cả kho và chi nhánh. Sửa trên 2D, 3D chỉ để xem. Toạ độ: node gốc theo mặt bằng (`posX/posY` góc trên-trái hình chưa xoay, `rotation` độ theo chiều kim đồng hồ quanh tâm); tầng và ô theo khung kệ. Mã ô `{kệ}-L{n}-B{nn}`, mặt sau `-S2`.
+- Sức chứa ô tính theo số chiếc; quá thì hỏi lại (`allowOverCapacity`). Placement SKU trong ô chỉ là số khai báo, không trừ khi bán.
+- Mã lỗi mới: `STOCK_UNIT_*`, `STORAGE_*`, `RACK_TEMPLATE_*` (thêm `RACK_TEMPLATE_NAME_TAKEN`). Placement không tồn tại tạm dùng `STORAGE_NODE_NOT_FOUND`; ô INACTIVE dùng `STORAGE_NODE_NOT_HOLDING`.
+
+**Đã kiểm chứng**
+- BE: `tsc` (chỉ còn lỗi có sẵn `test/stock-movement-logic.e2e-spec.ts(248)` từ `be8c895`), `pnpm run build`, `check-permissions`, `prisma migrate deploy` trên `ikiot_e2e`.
+- BE unit: 90 suite pass; 8 suite `*.excel.spec.ts` (57 test) fail y hệt trên `8d7efaa` (dev trước nhánh).
+- BE e2e (`pnpm run test:e2e --runInBand`, `ikiot_e2e`): 48/50 suite, 583/590 test pass. 7 test fail có sẵn trên `8d7efaa`: `order-edit` 2 test (luật đổi người phụ trách, `ORDER_STEP_DENIED`), `workshop-accept` 5 test (`orders_assignee_required`). Suite mới: `stock-units`, `stock-units-transfer`, `stock-units-orders`, `stock-units-returns`, `stock-units-damaged`, `stock-units-move`, `warehouse-layout`, `rack-templates` đều pass, bất biến từng chiếc rỗng sau mỗi bước.
+- FE: `tsc` sạch, `pnpm build` pass, eslint sạch trên mọi file đổi trừ 2 lỗi `set-state-in-effect` có sẵn (`transfers-provider.tsx:93`, `damaged-stock-dialog.tsx:94`).
+- Dev DB `ikiot_db` không có dòng `storage_nodes` nào nên CHECK mới không làm hỏng migration.
+
+**Chưa kiểm chứng / còn lại**
+- Chưa mở FE trên trình duyệt với BE thật: bảng từng chiếc, in tem (chưa quét QR bằng điện thoại), quét khi chuyển kho, trình sửa 2D, xem 3D (chưa thử với ~1000 ô), trang cất hàng trên điện thoại.
+- Chưa chạy migration trên dev / prod. Trước khi deploy prod nên `SELECT DISTINCT type FROM storage_nodes`.
+- Chưa có màn quét khi đóng gói, kiểm hàng hoàn, bán quầy, kiểm kê (BE đã nhận `units` / `serials`); app mobile chưa quét serial.
+- Chưa có cờ bắt buộc quét theo SKU và công cụ đổi chiếc khi tự gán sai.
+- Link từ timeline sang đơn hoàn chỉ mở danh sách `/order-returns` (trang đó chưa lọc theo mã).
+- 7 test e2e và 8 suite unit fail sẵn trên dev, chưa tìm nguyên nhân.
