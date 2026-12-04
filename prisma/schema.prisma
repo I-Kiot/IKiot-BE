@@ -93,6 +93,9 @@ model Tenant {
   bankingChanges            TenantBankingChange[]
   productItemPriceChanges   ProductItemPriceChange[]
 
+  stockUnits      StockUnit[]
+  stockUnitEvents StockUnitEvent[]
+
   @@map("tenants")
 }
 
@@ -198,6 +201,7 @@ model User {
   supplierDebtEntries           SupplierDebtEntry[]         @relation("SupplierDebtActor")
   bankingChangesMade            TenantBankingChange[]       @relation("TenantBankingActor")
   priceChangesMade              ProductItemPriceChange[]    @relation("PriceChangeActor")
+  stockUnitEvents               StockUnitEvent[]            @relation("StockUnitEventActor")
 
   @@index([tenantId, workshopId])
   @@map("users")
@@ -435,6 +439,9 @@ model Location {
   orderReturnItems      OrderReturnItem[]
   importDefects         StockMovementRequestItem[] @relation("ImportDefectLocation")
   salesChannels         SalesChannel[]
+  stockUnits            StockUnit[]
+  stockUnitEventsFrom   StockUnitEvent[]           @relation("StockUnitEventFrom")
+  stockUnitEventsTo     StockUnitEvent[]           @relation("StockUnitEventTo")
 
   @@index([tenantId, type])
   @@map("locations")
@@ -676,6 +683,11 @@ model ProductItem {
   placements            SkuPlacement[]
   channelMappings       ChannelProductMapping[]
   productionItems       ProductionRequestItem[]
+  /// NONE = chỉ theo số lượng; SERIAL = mỗi chiếc một mã (StockUnit).
+  trackingMode          String                     @default("NONE") @map("tracking_mode") // NONE | SERIAL
+  /// Số thứ tự chiếc đã cấp cho SKU này; đếm tiếp qua mọi lô, tăng nguyên tử khi sinh chiếc.
+  unitSeq               Int                        @default(0) @map("unit_seq")
+  stockUnits            StockUnit[]
 
   @@unique([tenantId, sku])
   @@unique([tenantId, productCode])
@@ -852,6 +864,7 @@ model InventoryLot {
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   transactions InventoryTransaction[]
+  stockUnits   StockUnit[]
 
   @@index([tenantId, locationId, productItemId, receivedAt])
   @@index([tenantId, sourceType, supplierId])
@@ -889,6 +902,10 @@ model StorageNode {
 
   placements       SkuPlacement[]
   fulfillmentItems FulfillmentItem[]
+
+  stockUnits          StockUnit[]
+  stockUnitEventsFrom StockUnitEvent[] @relation("StockUnitEventFromNode")
+  stockUnitEventsTo   StockUnitEvent[] @relation("StockUnitEventToNode")
 
   @@unique([locationId, code])
   @@index([tenantId, locationId, type])
@@ -985,7 +1002,8 @@ model StockMovementRequestItem {
   defectLocationId String?   @map("defect_location_id")
   defectLocation   Location? @relation("ImportDefectLocation", fields: [defectLocationId], references: [id])
 
-  lots InventoryLot[]
+  lots  InventoryLot[]
+  units StockMovementItemUnit[]
 
   @@index([requestId])
   @@index([productionRequestItemId])
@@ -1343,6 +1361,7 @@ model OrderItem {
   invoiceLines           InvoiceLine[]
   customLots             InventoryLot[]          @relation("InventoryLotCustomFor")
   inventoryTransactions  InventoryTransaction[]
+  stockUnits             StockUnit[]
 
   @@index([orderId])
   @@index([productItemId])
@@ -2365,4 +2384,99 @@ model ProductItemPriceChange {
 
   @@index([tenantId, productItemId, createdAt])
   @@map("product_item_price_changes")
+}
+
+/// Một chiếc hàng thật (chỉ SKU SERIAL). Lô (InventoryLot) vẫn là nguồn số lượng và giá vốn.
+model StockUnit {
+  id                 String       @id @default(uuid())
+  tenantId           String       @map("tenant_id")
+  tenant             Tenant       @relation(fields: [tenantId], references: [id])
+  productItemId      String       @map("product_item_id")
+  productItem        ProductItem  @relation(fields: [productItemId], references: [id])
+  serialCode         String       @map("serial_code") // <SKU>-U<stt>, vd. SP000009-U123; in QR; không đổi khi đổi SKU
+  unitNo             Int          @map("unit_no") // stt trong SKU, dùng để sắp xếp
+  manufacturerSerial String?      @map("manufacturer_serial")
+  lotId              String       @map("lot_id") // lô hiện tại (SOLD/LOST: lô đã rời)
+  lot                InventoryLot @relation(fields: [lotId], references: [id])
+  locationId         String?      @map("location_id") // null khi IN_TRANSIT / SOLD / WRITTEN_OFF / LOST
+  location           Location?    @relation(fields: [locationId], references: [id])
+  storageNodeId      String?      @map("storage_node_id") // ô hiện tại; null = chưa cất
+  storageNode        StorageNode? @relation(fields: [storageNodeId], references: [id])
+  // IN_STOCK | PACKED | IN_TRANSIT | SOLD | RETURNED | WRITTEN_OFF | LOST
+  status             String       @default("IN_STOCK")
+  isSellable         Boolean      @default(true) @map("is_sellable") // luôn bằng lot.isSellable
+  orderItemId        String?      @map("order_item_id") // PACKED / SOLD cho dòng đơn này
+  orderItem          OrderItem?   @relation(fields: [orderItemId], references: [id])
+  transferCount      Int          @default(0) @map("transfer_count") // số lần TRANSFER_IN
+  receivedAt         DateTime     @map("received_at") @db.Timestamptz(6)
+  lastMovedAt        DateTime     @map("last_moved_at") @db.Timestamptz(6)
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  events        StockUnitEvent[]
+  movementItems StockMovementItemUnit[]
+
+  @@unique([tenantId, serialCode])
+  @@unique([productItemId, unitNo])
+  @@index([tenantId, productItemId, status])
+  @@index([lotId, status])
+  @@index([tenantId, locationId, storageNodeId])
+  @@index([orderItemId])
+  @@index([tenantId, manufacturerSerial])
+  @@map("stock_units")
+}
+
+/// Nhật ký từng chiếc, chỉ ghi thêm (trigger chặn UPDATE như order_events).
+model StockUnitEvent {
+  id                String       @id @default(uuid())
+  tenantId          String       @map("tenant_id")
+  tenant            Tenant       @relation(fields: [tenantId], references: [id])
+  unitId            String       @map("unit_id")
+  unit              StockUnit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  // RECEIVE | OPENING | PUTAWAY | MOVE_BIN | TRANSFER_OUT | TRANSFER_IN | TRANSFER_CANCELLED | TRANSFER_LOSS
+  // | PACK | UNPACK | SHIP | SALE_REVERSAL | RETURN | MARK_DAMAGED | REPAIR | WRITE_OFF | COUNT_FOUND | COUNT_MISSING
+  type              String
+  fromStatus        String?      @map("from_status")
+  toStatus          String       @map("to_status")
+  fromLocationId    String?      @map("from_location_id")
+  fromLocation      Location?    @relation("StockUnitEventFrom", fields: [fromLocationId], references: [id])
+  toLocationId      String?      @map("to_location_id")
+  toLocation        Location?    @relation("StockUnitEventTo", fields: [toLocationId], references: [id])
+  fromStorageNodeId String?      @map("from_storage_node_id")
+  fromStorageNode   StorageNode? @relation("StockUnitEventFromNode", fields: [fromStorageNodeId], references: [id])
+  toStorageNodeId   String?      @map("to_storage_node_id")
+  toStorageNode     StorageNode? @relation("StockUnitEventToNode", fields: [toStorageNodeId], references: [id])
+  fromLotId         String?      @map("from_lot_id")
+  toLotId           String?      @map("to_lot_id")
+  // Chứng từ, cùng bộ giá trị với InventoryTransaction.referenceType: STOCK_MOVEMENT | ORDER | ORDER_RETURN | INVENTORY | PRODUCTION_REQUEST
+  referenceType     String?      @map("reference_type")
+  referenceId       String?      @map("reference_id")
+  orderItemId       String?      @map("order_item_id")
+  autoAssigned      Boolean      @default(false) @map("auto_assigned") // hệ thống tự chọn / tự sinh, không ai quét
+  note              String?
+  actorId           String?      @map("actor_id")
+  actor             User?        @relation("StockUnitEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([unitId, createdAt])
+  @@index([tenantId, referenceType, referenceId])
+  @@map("stock_unit_events")
+}
+
+/// Chiếc nào đã quét trên dòng phiếu chuyển; xuất rồi không nhận = thất lạc.
+model StockMovementItemUnit {
+  id          String                   @id @default(uuid())
+  itemId      String                   @map("item_id")
+  item        StockMovementRequestItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  unitId      String                   @map("unit_id")
+  unit        StockUnit                @relation(fields: [unitId], references: [id])
+  scanned     Boolean                  @default(false) // false = hệ thống tự gán lúc xuất
+  shippedAt   DateTime                 @map("shipped_at") @db.Timestamptz(6)
+  receivedAt  DateTime?                @map("received_at") @db.Timestamptz(6)
+  lostAt      DateTime?                @map("lost_at") @db.Timestamptz(6)
+  cancelledAt DateTime?                @map("cancelled_at") @db.Timestamptz(6)
+
+  @@unique([itemId, unitId])
+  @@index([unitId])
+  @@map("stock_movement_item_units")
 }

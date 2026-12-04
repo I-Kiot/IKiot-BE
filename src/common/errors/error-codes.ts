@@ -541,6 +541,27 @@ export const ErrorCode = {
   STOCK_MOVEMENT_ADJUST_STALE: 'STOCK_MOVEMENT_ADJUST_STALE',
   /** Kiểm kê giảm vượt phần hàng trên kệ (phần còn lại đã đóng gói cho đơn). */
   STOCK_MOVEMENT_ADJUST_LOCKED: 'STOCK_MOVEMENT_ADJUST_LOCKED',
+
+  /** Không tìm thấy chiếc theo mã serial / id. */
+  STOCK_UNIT_NOT_FOUND: 'STOCK_UNIT_NOT_FOUND',
+  /** Chiếc thuộc SKU khác với SKU của dòng đang thao tác. */
+  STOCK_UNIT_WRONG_ITEM: 'STOCK_UNIT_WRONG_ITEM',
+  /** Chiếc không ở trạng thái / nơi phù hợp để thao tác này. */
+  STOCK_UNIT_NOT_AVAILABLE: 'STOCK_UNIT_NOT_AVAILABLE',
+  /** Một serial xuất hiện nhiều lần trong cùng yêu cầu. */
+  STOCK_UNIT_DUPLICATE_IN_REQUEST: 'STOCK_UNIT_DUPLICATE_IN_REQUEST',
+  /** Số serial gửi lên vượt số lượng của dòng. */
+  STOCK_UNIT_COUNT_EXCEEDS: 'STOCK_UNIT_COUNT_EXCEEDS',
+  /** Số serial gửi lên không khớp số lượng của dòng. */
+  STOCK_UNIT_COUNT_MISMATCH: 'STOCK_UNIT_COUNT_MISMATCH',
+  /** Trạng thái chiếc đã đổi giữa chừng (có người khác thao tác trước). */
+  STOCK_UNIT_STATE_CONFLICT: 'STOCK_UNIT_STATE_CONFLICT',
+  /** Không tắt theo dõi được: SKU còn chiếc đang hoạt động. */
+  STOCK_UNIT_TRACKING_IN_USE: 'STOCK_UNIT_TRACKING_IN_USE',
+  /** SKU loại COMBO / SERVICE không theo dõi từng chiếc được. */
+  STOCK_UNIT_TRACKING_UNSUPPORTED: 'STOCK_UNIT_TRACKING_UNSUPPORTED',
+  /** Bật theo dõi sẽ sinh quá nhiều chiếc trong một lần (trên 5000). */
+  STOCK_UNIT_OPENING_TOO_LARGE: 'STOCK_UNIT_OPENING_TOO_LARGE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
