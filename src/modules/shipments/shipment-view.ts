@@ -38,8 +38,47 @@ export const SHIPMENT_SUMMARY_INCLUDE = {
   driver: { select: PERSON_SELECT },
 } as const satisfies Prisma.ShipmentInclude;
 
+// Chi tiết thêm cho người giao: hàng trong kiện, tiền và ghi chú của đơn. Không có giá vốn, chiết khấu từng dòng,
+// người phụ trách - shipper không cần, và `orders:read` (nơi có những thứ đó) cố ý không cấp cho họ.
 const SHIPMENT_DETAIL_INCLUDE = {
   ...SHIPMENT_SUMMARY_INCLUDE,
+  order: {
+    select: {
+      ...SHIPMENT_SUMMARY_INCLUDE.order.select,
+      shippingFee: true,
+      note: true,
+    },
+  },
+  // Theo kiện, không theo đơn: một đơn có thể giao nhiều đợt, kiện này chở gì thì shipper đối chiếu đúng cái đó.
+  fulfillment: {
+    select: {
+      items: {
+        orderBy: { orderItemId: 'asc' },
+        select: {
+          quantity: true,
+          orderItem: {
+            select: {
+              id: true,
+              productName: true,
+              sku: true,
+              variantLabel: true,
+              isCustom: true,
+              parentItem: { select: { productName: true, sku: true } },
+              customization: {
+                select: {
+                  note: true,
+                  specs: {
+                    orderBy: { position: 'asc' },
+                    select: { name: true, value: true, unit: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
   events: {
     orderBy: { occurredAt: 'asc' },
     include: { createdBy: { select: PERSON_SELECT } },
@@ -50,12 +89,19 @@ type ShipmentSummaryRow = Prisma.ShipmentGetPayload<{
   include: typeof SHIPMENT_SUMMARY_INCLUDE;
 }>;
 
-/** Số còn phải thu của đơn. */
-export function amountStillDueOf(order: {
+type OrderMoney = {
   grandTotal: unknown;
   depositAmount: unknown;
   payments: readonly { kind: string; status: string; amount: unknown }[];
-}): number {
+};
+
+/** Số còn phải thu của đơn. */
+export function amountStillDueOf(order: OrderMoney): number {
+  return orderPaymentOf(order).due;
+}
+
+/** Tình trạng thanh toán của đơn. */
+function orderPaymentOf(order: OrderMoney) {
   return derivePaymentStatus(
     order.grandTotal as MoneyLike,
     paymentRowsOf({
@@ -66,7 +112,7 @@ export function amountStillDueOf(order: {
         amount: MoneyLike;
       }[],
     }),
-  ).due;
+  );
 }
 
 export function toSummary(row: ShipmentSummaryRow) {
@@ -101,10 +147,11 @@ export async function loadShipmentDetail(
   tenantId: string,
   id: string,
 ) {
-  const { events, ...row } = await prisma.shipment.findFirstOrThrow({
-    where: { id, tenantId },
-    include: SHIPMENT_DETAIL_INCLUDE,
-  });
+  const { events, fulfillment, ...row } =
+    await prisma.shipment.findFirstOrThrow({
+      where: { id, tenantId },
+      include: SHIPMENT_DETAIL_INCLUDE,
+    });
 
   const qrPayment = await prisma.payment.findFirst({
     where: {
@@ -161,8 +208,35 @@ export async function loadShipmentDetail(
     };
   }
 
+  const summary = toSummary(row);
+  const { net } = orderPaymentOf(row.order);
+
   return {
-    ...toSummary(row),
+    ...summary,
+    order: {
+      ...summary.order,
+      grandTotal: Number(row.order.grandTotal),
+      shippingFee: Number(row.order.shippingFee),
+      // Khách đã trả (cọc + các khoản đã nhận, trừ hoàn) - để shipper giải thích vì sao còn thu số `amountDue`.
+      paidAmount: Math.max(0, net),
+      note: row.order.note,
+    },
+    items: fulfillment.items.map(({ quantity, orderItem }) => ({
+      orderItemId: orderItem.id,
+      productName: orderItem.productName,
+      sku: orderItem.sku,
+      variantLabel: orderItem.variantLabel,
+      quantity,
+      // Món trong combo: tên combo để shipper biết nó thuộc bộ nào.
+      comboName: orderItem.parentItem?.productName ?? null,
+      isCustom: orderItem.isCustom,
+      customization: orderItem.customization
+        ? {
+            note: orderItem.customization.note,
+            specs: orderItem.customization.specs,
+          }
+        : null,
+    })),
     events: events.map(({ createdBy, ...event }) => ({
       ...event,
       createdBy: createdBy ? withNestedProfile(createdBy) : null,
