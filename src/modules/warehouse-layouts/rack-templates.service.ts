@@ -88,7 +88,7 @@ export class RackTemplatesService {
     });
   }
 
-  private async getOrThrow(tenantId: string, id: string) {
+  async getOrThrow(tenantId: string, id: string) {
     const found = await this.prisma.rackTemplate.findFirst({
       where: { id, tenantId, status: { not: DELETED } },
     });

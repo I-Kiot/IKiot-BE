@@ -17,6 +17,8 @@ import { StockMovementController } from '../../modules/stock-movement-requests/s
 import { OrderReturnController } from '../../modules/order-returns/order-returns.controller';
 import { InventoryController } from '../../modules/inventories/inventories.controller';
 import { RackTemplatesController } from '../../modules/warehouse-layouts/rack-templates.controller';
+import { WarehouseLayoutsController } from '../../modules/warehouse-layouts/warehouse-layouts.controller';
+import { StorageNodesController } from '../../modules/warehouse-layouts/storage-nodes.controller';
 import { StockUnitsController } from '../../modules/stock-units/stock-units.controller';
 import { EMITS_CHANGE_KEY } from './emits-change.decorator';
 
@@ -34,6 +36,8 @@ const CONTROLLERS: readonly Controller[] = [
   OrderReturnController,
   InventoryController,
   RackTemplatesController,
+  WarehouseLayoutsController,
+  StorageNodesController,
   StockUnitsController,
 ];
 
