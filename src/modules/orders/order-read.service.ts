@@ -342,6 +342,11 @@ export class OrderReadService {
     if (query.productItemId) {
       and.push({ items: { some: { productItemId: query.productItemId } } });
     }
+    if (query.sourceLocationId) {
+      and.push({
+        items: { some: { sourceLocationId: query.sourceLocationId } },
+      });
+    }
     if (query.priority) and.push({ priority: query.priority });
     if (query.fulfillmentType) {
       and.push({ fulfillmentType: query.fulfillmentType });

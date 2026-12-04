@@ -1061,3 +1061,34 @@ Chủ dự án: thêm từng ngày một bất tiện; cần giao một ca cho n
 
 **Chưa kiểm chứng**
 - Chưa chạy toàn bộ `test:e2e` và `pnpm run build`.
+
+## 2026-12-04 - Lọc theo nơi ở sidebar, màn shipper, ẩn / chặn màn theo quyền
+
+Nhánh `feat/location-filters-shipper-permissions` ở cả BE và FE (base `dev`).
+
+**BE**
+- Lọc danh sách theo nơi đang chọn ở sidebar: `GET /order-returns?branchId=`, `GET /orders?sourceLocationId=`, `GET /shipments?locationId=` (nơi xuất của kiện). Lọc chỉ thu hẹp phạm vi đọc, không mở rộng.
+- `GET /shipments/mine/history` có thêm `summary.unremittedTotal`: tiền mặt shipper đã thu mà chủ shop chưa xác nhận nhận (`Payment` BALANCE, PAID, `remittanceStatus = PENDING`, `collectedById` = người gọi). Không tính bằng "thu hộ - đã nộp", vì tiền QR cũng nằm trong thu hộ mà không qua tay shipper.
+- `GET /shipments/:id` (và mọi route trả chi tiết lần giao) có thêm `items` (hàng trong kiện của chính lần giao này: tên, SKU, phân loại, số lượng, tên combo, thông số làm riêng) và `order.grandTotal` / `shippingFee` / `paidAmount` / `note`. Shipper không cần `orders:read`; vẫn chỉ thấy lần giao của mình (`visibleWhere`). Không trả giá vốn, đơn giá, chiết khấu.
+- `/tickets` chỉ cho chủ shop (và admin): `OwnerOrAdminGuard` thay `@Permissions('tickets', …)`. Tool AI `getTenantTickets` cũng chỉ cho chủ shop. Role cũ vẫn còn dòng `tickets:*` trong DB, giờ không mở được gì.
+- Đổi người phụ trách đơn cần `orders:update` (hoặc chủ shop). Bỏ ngoại lệ "người đang phụ trách được giao lại": chuyển đi là mất quyền với đơn, không tự sửa lại được. `reassignAccess` / `assertReassignAccess` không nhận `order` nữa.
+
+**FE**
+- Màn danh sách đơn, hoàn hàng, giao hàng theo nơi chọn ở sidebar; Ctrl/⌘K tìm được màn hình.
+- Xoá các trang mẫu shadcn còn sót (users, tasks, calendar, mail, faqs, pricing).
+- "Đơn giao của tôi": hai thẻ "Đã thu hộ" (xanh) và "Chưa nộp" (đỏ) nằm trên tab, tính từ trước tới nay; bỏ nút "Tải lại" (đã có realtime); thẻ "Đã huỷ" giữ lại. Ngăn chi tiết giao có "Hàng trong kiện", phần tiền và "Ghi chú đơn".
+- Shipper thuần (`isPureShipper`) vào thẳng `/shipper`, không thấy "Hàng hoá".
+- Ẩn và chặn màn theo quyền (menu, route, Ctrl/⌘K cùng một danh sách):
+  - Khách hàng: chỉ người có `orders:create`; nút sửa / xoá theo `customers:update` / `customers:delete`. BE giữ `customers:read/create` cho mọi STAFF vì form đơn và quầy dùng chung API.
+  - Hoá đơn: cần `orders:read`.
+  - Phản ánh: chỉ chủ shop; màn Vai trò không tự thêm `tickets:read/create` nữa.
+  - Ngày lễ: cần ô "Quản lý ngày lễ" (`holidays:create/update/delete`); `holidays:read` ai cũng có nên không dùng được.
+- Ô "Phụ trách" ở danh sách đơn và nút "Phụ trách / ưu tiên" ở chi tiết đơn khoá khi không có `orders:update`.
+
+**Đã kiểm chứng**
+- `tsc` (trừ lỗi có sẵn ở `*.spec.ts` / e2e cũ), eslint ở các file đã sửa, `check-permissions` qua.
+
+**Chưa kiểm chứng**
+- Chưa chạy unit test (đã sửa `order-handler.spec.ts` theo quy tắc mới) và e2e, chưa `pnpm run build`.
+- Chưa mở trên trình duyệt: màn shipper, các màn bị ẩn với tài khoản STAFF, ô phụ trách.
+- App mobile chưa vẽ hàng trong kiện / phần tiền dù API đã có.

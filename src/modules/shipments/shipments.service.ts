@@ -736,6 +736,9 @@ export class ShipmentService {
           ...(query.status ? { status: query.status } : {}),
           ...(query.carrierType ? { carrierType: query.carrierType } : {}),
           ...(query.driverId ? { driverId: query.driverId } : {}),
+          ...(query.locationId
+            ? { fulfillment: { locationId: query.locationId } }
+            : {}),
           ...createdWithin(query.from, query.to),
         },
         query.search ? shipmentSearchWhere(query.search) : {},
