@@ -7,6 +7,11 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
+import type { LotTrace } from '../inventories/lot-allocation';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import type { UnitPick } from '../stock-units/stock-unit-ledger.service';
+import { groupPinnedLots } from '../stock-units/unit-allocation';
+import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { actualStockOf } from '../inventories/low-stock';
 import { NotificationService } from '../notifications/notifications.service';
 import { StockMovementNotificationTemplates } from '../notifications/templates/stock-movement.templates';
@@ -40,6 +45,7 @@ import {
   MovementItemDto,
   QueryStockMovementDto,
   ReceiveMovementDto,
+  ShipMovementDto,
   UpdateMovementDetailsDto,
 } from './dto/stock-movement.dto';
 import type { Inventory, Prisma } from '../../../generated/prisma/client';
@@ -76,7 +82,21 @@ const DETAIL_INCLUDE = {
           productName: true,
           productCode: true,
           itemType: true,
+          trackingMode: true,
         },
+      },
+      // Chiếc đi theo dòng phiếu chuyển (chỉ SKU SERIAL mới có).
+      units: {
+        select: {
+          unitId: true,
+          scanned: true,
+          shippedAt: true,
+          receivedAt: true,
+          lostAt: true,
+          cancelledAt: true,
+          unit: { select: { serialCode: true, unitNo: true } },
+        },
+        orderBy: { unit: { unitNo: 'asc' } },
       },
     },
   },
@@ -103,6 +123,7 @@ export class StockMovementService {
     private readonly inventory: InventoryService,
     private readonly notifications: NotificationService,
     private readonly suppliers: SupplierService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   async findAll(user: AuthUser, query: QueryStockMovementDto) {
@@ -367,7 +388,7 @@ export class StockMovementService {
   }
 
   /** → IN_TRANSIT: hàng rời kho thật, nên trừ nguồn và đổi trạng thái chung một transaction. */
-  async ship(user: AuthUser, id: string) {
+  async ship(user: AuthUser, id: string, dto?: ShipMovementDto) {
     const tenantId = this.tenantOf(user);
     const request = await this.findRow(tenantId, id);
     this.assertCanActAt(user, this.source(request));
@@ -376,6 +397,13 @@ export class StockMovementService {
     assertHoldsStock(request.details.map((line) => line.productItem));
 
     const isTransfer = this.isTransferType(request.movementType);
+    const scannedSerials = (dto?.serials ?? []).map((s) => s.trim());
+    if (scannedSerials.length > 0 && !isTransfer) {
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_FAILED,
+        message: 'Serials can only be scanned when shipping a transfer',
+      });
+    }
 
     const { shipped, crossings } = await this.prisma.$transaction(
       async (tx) => {
@@ -395,15 +423,41 @@ export class StockMovementService {
 
         if (isTransfer) {
           const from = this.source(request)!;
+          const serial = await this.units.serialItemIds(
+            tx,
+            tenantId,
+            request.details.map((line) => line.productItemId),
+          );
+          const bySku = await this.groupSerials(
+            tx,
+            tenantId,
+            scannedSerials,
+            request.details.map((line) => line.productItemId),
+          );
+          const now = new Date();
           for (const line of request.details) {
             const quantity = Number(line.quantity);
+            const label = line.productItem.sku ?? line.productItemId;
+            // SKU theo dõi từng chiếc: chọn chiếc (quét + tự chọn) rồi rút đúng lô của chúng.
+            const pick = serial.has(line.productItemId)
+              ? await this.units.takeUnits(tx, {
+                  tenantId,
+                  productItemId: line.productItemId,
+                  locationId: from.id,
+                  quantity,
+                  serials: bySku.get(line.productItemId),
+                  pool: 'SHELF',
+                  label,
+                })
+              : null;
             // Trừ tồn có kiểm tra.
             const after = await this.inventory.deductStock(tx, {
               tenantId,
               productItemId: line.productItemId,
               locationId: from.id,
               quantity,
-              label: line.productItem.sku ?? line.productItemId,
+              label,
+              pinnedLots: pick?.pinnedLots,
               ledger: {
                 type: InventoryTxType.TRANSFER_OUT,
                 referenceType: InventoryRefType.STOCK_MOVEMENT,
@@ -411,6 +465,22 @@ export class StockMovementService {
                 createdById: user.userId,
               },
             });
+            if (pick) {
+              await this.units.leave(tx, pick, {
+                type: UnitEventType.TRANSFER_OUT,
+                toStatus: UnitStatus.IN_TRANSIT,
+                ref: { type: InventoryRefType.STOCK_MOVEMENT, id: request.id },
+                actorId: user.userId,
+              });
+              await tx.stockMovementItemUnit.createMany({
+                data: pick.units.map((u) => ({
+                  itemId: line.id,
+                  unitId: u.id,
+                  scanned: u.scanned,
+                  shippedAt: now,
+                })),
+              });
+            }
             lowStock.push(this.inventory.lowStockCrossing(after, -quantity));
           }
         }
@@ -470,6 +540,18 @@ export class StockMovementService {
       });
     }
 
+    // Serial nhận chỉ dành cho phiếu chuyển; SKU có quét thì số chiếc phải bằng số thực nhận.
+    const scannedSerials = (dto.serials ?? []).map((s) => s.trim());
+    if (
+      scannedSerials.length > 0 &&
+      request.movementType === MovementType.IMPORT
+    ) {
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_FAILED,
+        message: 'Serials cannot be scanned when receiving a supplier import',
+      });
+    }
+
     const totalReceived = [...receivedByItem.values()].reduce(
       (sum, quantity) => sum + quantity,
       0,
@@ -501,6 +583,21 @@ export class StockMovementService {
           },
         );
         let importCost = 0;
+        const serial = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          request.details.map((line) => line.productItemId),
+        );
+        const bySku = await this.groupSerials(
+          tx,
+          tenantId,
+          scannedSerials,
+          request.details.map((line) => line.productItemId),
+        );
+        const unitRef = {
+          type: InventoryRefType.STOCK_MOVEMENT,
+          id: request.id,
+        };
 
         for (const line of request.details) {
           const quantity = receivedByItem.get(line.productItemId) ?? 0;
@@ -509,42 +606,106 @@ export class StockMovementService {
             data: { receivedQuantity: quantity },
           });
 
-          if (quantity <= 0) continue;
-          const ledger = {
-            referenceType: InventoryRefType.STOCK_MOVEMENT,
-            referenceId: request.id,
-            createdById: user.userId,
-          };
-          if (request.movementType === MovementType.IMPORT) {
-            importCost += toDong(quantity * Number(line.importPrice ?? 0));
-            // Mỗi dòng nhập là một lô theo giá nhập.
-            await this.inventory.openLot(tx, {
-              tenantId,
-              productItemId: line.productItemId,
-              locationId: to.id,
-              quantity,
-              unitCost:
-                line.importPrice === null
-                  ? undefined
-                  : Number(line.importPrice),
-              sourceType: LotSourceType.SUPPLIER,
-              supplierId: request.fromSupplierId,
-              importItemId: line.id,
-              ledger: { ...ledger, type: InventoryTxType.IMPORT },
+          const serialLine = serial.has(line.productItemId);
+          const scanned = bySku.get(line.productItemId) ?? [];
+          if (scanned.length > 0 && scanned.length !== quantity) {
+            throw new BadRequestException({
+              code: ErrorCode.STOCK_UNIT_COUNT_MISMATCH,
+              message: `${scanned.length} serials scanned for ${line.productItem.sku ?? line.productItemId} but ${quantity} received`,
             });
-          } else {
-            // Hàng chuyển về thành lô con của lô nguồn.
-            await this.inventory.returnDrawn(tx, {
+          }
+          // Chiếc đang chuyển của dòng: chia thành chiếc nhận và chiếc thất lạc.
+          const split =
+            serialLine && isTransferType
+              ? await this.splitTransitUnits(tx, line.id, quantity, scanned)
+              : null;
+
+          if (quantity > 0) {
+            const ledger = {
+              referenceType: InventoryRefType.STOCK_MOVEMENT,
+              referenceId: request.id,
+              createdById: user.userId,
+            };
+            if (request.movementType === MovementType.IMPORT) {
+              importCost += toDong(quantity * Number(line.importPrice ?? 0));
+              // Mỗi dòng nhập là một lô theo giá nhập.
+              const opened = await this.inventory.openLot(tx, {
+                tenantId,
+                productItemId: line.productItemId,
+                locationId: to.id,
+                quantity,
+                unitCost:
+                  line.importPrice === null
+                    ? undefined
+                    : Number(line.importPrice),
+                sourceType: LotSourceType.SUPPLIER,
+                supplierId: request.fromSupplierId,
+                importItemId: line.id,
+                ledger: { ...ledger, type: InventoryTxType.IMPORT },
+              });
+              // SKU theo dõi từng chiếc: mỗi chiếc nhập vào là một bản ghi RECEIVE.
+              if (serialLine) {
+                await this.units.mint(tx, {
+                  tenantId,
+                  productItemId: line.productItemId,
+                  lotId: opened.lotId,
+                  locationId: to.id,
+                  quantity,
+                  isSellable: true,
+                  type: UnitEventType.RECEIVE,
+                  ref: unitRef,
+                  actorId: user.userId,
+                  autoAssigned: true,
+                });
+              }
+            } else {
+              // Hàng chuyển về thành lô con của lô nguồn.
+              const trace: LotTrace = { placed: [] };
+              const origins = groupPinnedLots(
+                (split?.received ?? []).map((row) => row.unit),
+              );
+              await this.inventory.returnDrawn(tx, {
+                tenantId,
+                productItemId: line.productItemId,
+                toLocationId: to.id,
+                quantity,
+                drawnBy: {
+                  referenceType: InventoryRefType.STOCK_MOVEMENT,
+                  referenceId: request.id,
+                },
+                ledger: { ...ledger, type: InventoryTxType.TRANSFER_IN },
+                ifNeverDrawn: { sourceType: LotSourceType.OPENING },
+                pinnedOrigins: origins.length > 0 ? origins : undefined,
+                trace: serialLine ? trace : undefined,
+              });
+              if (serialLine) {
+                await this.units.restore(tx, {
+                  tenantId,
+                  productItemId: line.productItemId,
+                  candidates: (split?.received ?? []).map((row) => ({
+                    id: row.unitId,
+                  })),
+                  trace,
+                  toLocationId: to.id,
+                  isSellable: true,
+                  type: UnitEventType.TRANSFER_IN,
+                  countTransfer: true,
+                  ref: unitRef,
+                  actorId: user.userId,
+                });
+              }
+            }
+          }
+
+          if (split) {
+            await this.settleTransitUnits(tx, {
               tenantId,
+              user,
+              request,
               productItemId: line.productItemId,
-              toLocationId: to.id,
-              quantity,
-              drawnBy: {
-                referenceType: InventoryRefType.STOCK_MOVEMENT,
-                referenceId: request.id,
-              },
-              ledger: { ...ledger, type: InventoryTxType.TRANSFER_IN },
-              ifNeverDrawn: { sourceType: LotSourceType.OPENING },
+              split,
+              from: this.source(request)!,
+              note: dto.note,
             });
           }
         }
@@ -651,6 +812,15 @@ export class StockMovementService {
           approvedAt: new Date(),
         });
         const lowStock: (Inventory | null)[] = [];
+        const serial = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          changes.map((change) => change.productItemId),
+        );
+        const unitRef = {
+          type: InventoryRefType.STOCK_MOVEMENT,
+          id: request.id,
+        };
 
         for (const change of changes) {
           if (change.delta === 0) continue;
@@ -701,22 +871,59 @@ export class StockMovementService {
             referenceId: request.id,
             createdById: user.userId,
           };
-          const after =
-            change.delta > 0
-              ? (
-                  await this.inventory.openLot(tx, {
-                    ...key,
-                    quantity: change.delta,
-                    sourceType: LotSourceType.ADJUSTMENT,
-                    ledger,
-                  })
-                ).inventory
-              : await this.inventory.deductStock(tx, {
-                  ...key,
+          const isSerial = serial.has(change.productItemId);
+          let after: Inventory;
+          if (change.delta > 0) {
+            const opened = await this.inventory.openLot(tx, {
+              ...key,
+              quantity: change.delta,
+              sourceType: LotSourceType.ADJUSTMENT,
+              ledger,
+            });
+            after = opened.inventory;
+            // Kiểm thừa: sinh chiếc COUNT_FOUND cho phần tìm thấy.
+            if (isSerial) {
+              await this.units.mint(tx, {
+                tenantId,
+                productItemId: change.productItemId,
+                lotId: opened.lotId,
+                locationId: from.id,
+                quantity: change.delta,
+                isSellable: true,
+                type: UnitEventType.COUNT_FOUND,
+                ref: unitRef,
+                actorId: user.userId,
+                autoAssigned: true,
+              });
+            }
+          } else {
+            // Kiểm thiếu: tự chọn chiếc, rút đúng lô của chúng rồi đánh dấu thất lạc.
+            const pick = isSerial
+              ? await this.units.takeUnits(tx, {
+                  tenantId,
+                  productItemId: change.productItemId,
+                  locationId: from.id,
                   quantity: -change.delta,
+                  pool: 'SHELF',
                   label: change.label,
-                  ledger,
-                });
+                })
+              : null;
+            after = await this.inventory.deductStock(tx, {
+              ...key,
+              quantity: -change.delta,
+              label: change.label,
+              pinnedLots: pick?.pinnedLots,
+              ledger,
+            });
+            if (pick) {
+              await this.units.leave(tx, pick, {
+                type: UnitEventType.COUNT_MISSING,
+                toStatus: UnitStatus.LOST,
+                ref: unitRef,
+                actorId: user.userId,
+              });
+            }
+          }
           lowStock.push(this.inventory.lowStockCrossing(after, change.delta));
         }
 
@@ -782,8 +989,13 @@ export class StockMovementService {
         },
         select: { id: true },
       });
+      const serial = await this.units.serialItemIds(
+        tx,
+        args.tenantId,
+        lines.map((line) => line.productItemId),
+      );
       for (const line of lines) {
-        await this.inventory.openLot(tx, {
+        const opened = await this.inventory.openLot(tx, {
           tenantId: args.tenantId,
           locationId,
           productItemId: line.productItemId,
@@ -796,6 +1008,21 @@ export class StockMovementService {
             createdById: args.actorId,
           },
         });
+        // SKU đã theo dõi từng chiếc thì sinh chiếc OPENING cho tồn đầu kỳ.
+        if (serial.has(line.productItemId)) {
+          await this.units.mint(tx, {
+            tenantId: args.tenantId,
+            productItemId: line.productItemId,
+            lotId: opened.lotId,
+            locationId,
+            quantity: line.quantity,
+            isSellable: true,
+            type: UnitEventType.OPENING,
+            ref: { type: InventoryRefType.STOCK_MOVEMENT, id: movement.id },
+            actorId: args.actorId,
+            autoAssigned: true,
+          });
+        }
       }
       ids.push(movement.id);
     }
@@ -837,8 +1064,19 @@ export class StockMovementService {
       });
       if (shouldReturnStock) {
         const from = this.source(request)!;
+        const serial = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          request.details.map((line) => line.productItemId),
+        );
         // Trả về đúng các lô đã rời.
         for (const line of request.details) {
+          const serialLine = serial.has(line.productItemId);
+          const open = serialLine
+            ? await this.openTransitUnits(tx, line.id)
+            : [];
+          const origins = groupPinnedLots(open.map((row) => row.unit));
+          const trace: LotTrace = { placed: [] };
           await this.inventory.returnDrawn(tx, {
             tenantId,
             productItemId: line.productItemId,
@@ -856,7 +1094,28 @@ export class StockMovementService {
               note: 'Huỷ phiếu đang vận chuyển',
             },
             ifNeverDrawn: { sourceType: LotSourceType.OPENING },
+            pinnedOrigins: origins.length > 0 ? origins : undefined,
+            trace: serialLine ? trace : undefined,
           });
+          if (serialLine) {
+            // Chiếc về lô gốc, không tính một lần chuyển.
+            await this.units.restore(tx, {
+              tenantId,
+              productItemId: line.productItemId,
+              candidates: open.map((row) => ({ id: row.unitId })),
+              trace,
+              toLocationId: from.id,
+              isSellable: true,
+              type: UnitEventType.TRANSFER_CANCELLED,
+              ref: { type: InventoryRefType.STOCK_MOVEMENT, id: request.id },
+              actorId: user.userId,
+              note: 'Huỷ phiếu đang vận chuyển',
+            });
+            await tx.stockMovementItemUnit.updateMany({
+              where: { id: { in: open.map((row) => row.id) } },
+              data: { cancelledAt: new Date() },
+            });
+          }
         }
       }
 
@@ -871,6 +1130,152 @@ export class StockMovementService {
     });
 
     return this.toResponse(cancelled);
+  }
+
+  /** Chiếc đang chuyển của một dòng phiếu: chưa nhận, chưa thất lạc, chưa huỷ; xếp theo thứ tự FIFO. */
+  private async openTransitUnits(tx: Prisma.TransactionClient, itemId: string) {
+    const rows = await tx.stockMovementItemUnit.findMany({
+      where: { itemId, receivedAt: null, lostAt: null, cancelledAt: null },
+      select: {
+        id: true,
+        unitId: true,
+        unit: {
+          select: {
+            id: true,
+            lotId: true,
+            unitNo: true,
+            serialCode: true,
+            lot: { select: { receivedAt: true } },
+          },
+        },
+      },
+    });
+    return rows.sort(
+      (a, b) =>
+        a.unit.lot.receivedAt.getTime() - b.unit.lot.receivedAt.getTime() ||
+        a.unit.lotId.localeCompare(b.unit.lotId) ||
+        a.unit.unitNo - b.unit.unitNo,
+    );
+  }
+
+  /** Chia chiếc đang chuyển của dòng thành chiếc nhận (theo serial quét, hoặc tự chọn FIFO) và chiếc không nhận. */
+  private async splitTransitUnits(
+    tx: Prisma.TransactionClient,
+    itemId: string,
+    receivedQuantity: number,
+    scanned: readonly string[],
+  ) {
+    const open = await this.openTransitUnits(tx, itemId);
+    let received: typeof open;
+    if (scanned.length > 0) {
+      const byCode = new Map(open.map((row) => [row.unit.serialCode, row]));
+      received = scanned.map((code) => {
+        const row = byCode.get(code);
+        if (!row) {
+          throw new ConflictException({
+            code: ErrorCode.STOCK_UNIT_NOT_AVAILABLE,
+            message: `Serial ${code} is not in transit on this line`,
+          });
+        }
+        return row;
+      });
+    } else {
+      received = open.slice(0, receivedQuantity);
+    }
+    const taken = new Set(received.map((row) => row.id));
+    return { received, lost: open.filter((row) => !taken.has(row.id)) };
+  }
+
+  /** Ghi nhận phần chiếc của dòng đã nhận: chiếc nhận có `receivedAt`, chiếc còn lại thất lạc (LOST, `lostAt`). */
+  private async settleTransitUnits(
+    tx: Prisma.TransactionClient,
+    args: {
+      tenantId: string;
+      user: AuthUser;
+      request: MovementRow;
+      productItemId: string;
+      split: Awaited<ReturnType<StockMovementService['splitTransitUnits']>>;
+      from: LocationEnd;
+      note?: string;
+    },
+  ): Promise<void> {
+    const now = new Date();
+    if (args.split.received.length > 0) {
+      await tx.stockMovementItemUnit.updateMany({
+        where: { id: { in: args.split.received.map((row) => row.id) } },
+        data: { receivedAt: now },
+      });
+    }
+    if (args.split.lost.length === 0) return;
+    const pick: UnitPick = {
+      tenantId: args.tenantId,
+      productItemId: args.productItemId,
+      locationId: args.from.id,
+      fromStatus: UnitStatus.IN_TRANSIT,
+      pinnedLots: [],
+      units: args.split.lost.map((row) => ({
+        id: row.unit.id,
+        unitNo: row.unit.unitNo,
+        serialCode: row.unit.serialCode,
+        lotId: row.unit.lotId,
+        locationId: null,
+        storageNodeId: null,
+        scanned: true,
+      })),
+    };
+    await this.units.leave(tx, pick, {
+      type: UnitEventType.TRANSFER_LOSS,
+      toStatus: UnitStatus.LOST,
+      ref: { type: InventoryRefType.STOCK_MOVEMENT, id: args.request.id },
+      actorId: args.user.userId,
+      note: args.note,
+    });
+    await tx.stockMovementItemUnit.updateMany({
+      where: { id: { in: args.split.lost.map((row) => row.id) } },
+      data: { lostAt: now },
+    });
+  }
+
+  /** Gom serial quét theo SKU: mã không tồn tại, trùng, hoặc thuộc SKU không có trên phiếu thì báo lỗi. */
+  private async groupSerials(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    serials: readonly string[],
+    allowedItemIds: readonly string[],
+  ): Promise<Map<string, string[]>> {
+    const bySku = new Map<string, string[]>();
+    if (serials.length === 0) return bySku;
+    const seen = new Set<string>();
+    const dup = serials.filter((code) => seen.size === seen.add(code).size);
+    if (dup.length > 0) {
+      throw new BadRequestException({
+        code: ErrorCode.STOCK_UNIT_DUPLICATE_IN_REQUEST,
+        message: `Duplicate serials: ${[...new Set(dup)].join(', ')}`,
+      });
+    }
+    const rows = await tx.stockUnit.findMany({
+      where: { tenantId, serialCode: { in: [...serials] } },
+      select: { serialCode: true, productItemId: true },
+    });
+    const itemOf = new Map(rows.map((r) => [r.serialCode, r.productItemId]));
+    const allowed = new Set(allowedItemIds);
+    for (const code of serials) {
+      const itemId = itemOf.get(code);
+      if (!itemId) {
+        throw new NotFoundException({
+          code: ErrorCode.STOCK_UNIT_NOT_FOUND,
+          message: `Serial ${code} not found`,
+        });
+      }
+      if (!allowed.has(itemId)) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_WRONG_ITEM,
+          message: `Serial ${code} does not belong to any item on this movement`,
+        });
+      }
+      bySku.set(itemId, [...(bySku.get(itemId) ?? []), code]);
+    }
+    return bySku;
   }
 
   /** Ghi `TRANSFER_LOSS` cho phần nhận thiếu: hàng đã rời nơi gửi nhưng không về nơi nhận. */
@@ -1446,8 +1851,18 @@ export class StockMovementService {
       approvedBy: approvedBy ? withNestedProfile(approvedBy) : null,
       cancelledBy: cancelledBy ? withNestedProfile(cancelledBy) : null,
       totalPrice: Number(totalPrice),
-      details: details.map((line) => ({
+      details: details.map(({ units, ...line }) => ({
         ...line,
+        trackingMode: line.productItem.trackingMode,
+        units: units.map((row) => ({
+          unitId: row.unitId,
+          serialCode: row.unit.serialCode,
+          scanned: row.scanned,
+          shippedAt: row.shippedAt,
+          receivedAt: row.receivedAt,
+          lostAt: row.lostAt,
+          cancelledAt: row.cancelledAt,
+        })),
         quantity: Number(line.quantity),
         importPrice:
           line.importPrice === null ? null : Number(line.importPrice),
