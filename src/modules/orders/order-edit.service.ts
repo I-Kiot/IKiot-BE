@@ -506,7 +506,7 @@ export class OrderEditService {
     const order = await this.loadEditable(user, tenantId, id, {
       assigneeMayEdit: true,
     });
-    const access = assertReassignAccess(user, order);
+    const access = assertReassignAccess(user);
     if (dto.assigneeId === order.assigneeId)
       return this.reads.findOne(user, tenantId, id);
     await this.manual.assertAssignee(tenantId, dto.assigneeId, order.branchId);
@@ -528,7 +528,7 @@ export class OrderEditService {
     const order = await this.loadEditable(user, tenantId, id, {
       assigneeMayEdit: true,
     });
-    assertReassignAccess(user, order);
+    assertReassignAccess(user);
     const people = await this.manual.listAssignableAt(tenantId, order.branchId);
     return people.map(({ systemRole, ...person }) => ({
       ...toUserRef(person)!,

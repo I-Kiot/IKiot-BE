@@ -80,33 +80,28 @@ export function assertOrderStepAccess(
   return access;
 }
 
-/** Ai đổi được người phụ trách: chủ shop, người đang phụ trách, hoặc có `orders:update`. */
-export function reassignAccess(
-  user: AuthUser,
-  order: { assigneeId: string | null },
-): OrderStepAccess | null {
+/**
+ * Ai đổi được người phụ trách: chủ shop, hoặc có `orders:update`. Người đang phụ trách thì không (2026-12-04): trước
+ * đây họ được chuyển đơn đi mà không cần quyền sửa đơn, rồi mất luôn quyền với đơn - một thao tác một chiều mà chính họ
+ * không chữa lại được.
+ */
+export function reassignAccess(user: AuthUser): OrderStepAccess | null {
   if (
     user.systemRole === SystemRole.TENANT_OWNER ||
     user.systemRole === SystemRole.ADMIN
   ) {
     return 'OWNER';
   }
-  if (order.assigneeId !== null && order.assigneeId === user.userId) {
-    return 'ASSIGNEE';
-  }
   return can(user, 'orders', 'update') ? 'PERMISSION' : null;
 }
 
-export function assertReassignAccess(
-  user: AuthUser,
-  order: { assigneeId: string | null },
-): OrderStepAccess {
-  const access = reassignAccess(user, order);
+export function assertReassignAccess(user: AuthUser): OrderStepAccess {
+  const access = reassignAccess(user);
   if (access === null) {
     throw new ForbiddenException({
       code: ErrorCode.ORDER_STEP_DENIED,
       message:
-        "Only the shop owner, the order's person in charge, or someone holding orders:update can change who is in charge",
+        'Only the shop owner or someone holding orders:update can change who is in charge',
     });
   }
   return access;
