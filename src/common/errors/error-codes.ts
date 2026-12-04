@@ -583,6 +583,8 @@ export const ErrorCode = {
   RACK_TEMPLATE_NOT_FOUND: 'RACK_TEMPLATE_NOT_FOUND',
   /** Thông số mẫu kệ không hợp lệ. */
   RACK_TEMPLATE_INVALID: 'RACK_TEMPLATE_INVALID',
+  /** Tên mẫu kệ đã có trong shop. */
+  RACK_TEMPLATE_NAME_TAKEN: 'RACK_TEMPLATE_NAME_TAKEN',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
