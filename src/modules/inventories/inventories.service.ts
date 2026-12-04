@@ -30,6 +30,8 @@ import { canActAt } from '../../common/utils/location-access';
 import { requireTenantId } from '../../common/utils/tenant-scope';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import type { DamagedStockDto } from './dto/damaged-stock.dto';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 
 const DAMAGED_TX_TYPE = {
   mark: InventoryTxType.MARK_DAMAGED,
@@ -107,6 +109,7 @@ export class InventoryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Dòng tồn trả về: tồn bán được, trên kệ, hàng hỏng. */
@@ -310,12 +313,77 @@ export class InventoryService {
         note: dto.note ?? null,
       },
     };
+    const serials = (dto.serials ?? []).map((s) => s.trim()).filter(Boolean);
+    if (serials.length > 0 && serials.length !== dto.quantity) {
+      throw new BadRequestException({
+        code: ErrorCode.STOCK_UNIT_COUNT_MISMATCH,
+        message: `quantity (${dto.quantity}) must equal the number of serials (${serials.length})`,
+      });
+    }
     const after = await this.prisma.$transaction(async (tx) => {
-      if (action === 'mark') {
-        return this.markDamaged(tx, { ...args, orderItemId: dto.orderItemId });
+      const tracked = (
+        await this.units.serialItemIds(tx, tenantId, [row.productItemId])
+      ).has(row.productItemId);
+      if (serials.length > 0 && !tracked) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_WRONG_ITEM,
+          message: `${args.label} is not tracked by serial`,
+        });
       }
-      if (action === 'repair') return this.repairDamaged(tx, args);
-      return this.writeOffDamaged(tx, args);
+      if (!tracked) {
+        if (action === 'mark') {
+          return this.markDamaged(tx, {
+            ...args,
+            orderItemId: dto.orderItemId,
+          });
+        }
+        if (action === 'repair') return this.repairDamaged(tx, args);
+        return this.writeOffDamaged(tx, args);
+      }
+      // SKU SERIAL: chọn chiếc trước, rút lô đúng các chiếc đó, rồi đổi lô / trạng thái chiếc.
+      const pick = await this.units.takeUnits(tx, {
+        tenantId,
+        productItemId: row.productItemId,
+        locationId: row.locationId,
+        quantity: dto.quantity,
+        serials,
+        pool: action === 'mark' ? 'SHELF' : 'DAMAGED',
+        orderItemId: action === 'mark' ? (dto.orderItemId ?? null) : null,
+        exactOrderItem: action === 'mark',
+        label: args.label,
+      });
+      const ref = { type: InventoryRefType.INVENTORY, id: row.id };
+      const unitOpts = {
+        ref,
+        actorId: user.userId,
+        note: dto.note ?? undefined,
+      };
+      const trace: LotTrace = { placed: [] };
+      const pinned = { ...args, pinnedLots: pick.pinnedLots };
+      if (action === 'writeOff') {
+        const res = await this.writeOffDamaged(tx, pinned);
+        await this.units.leave(tx, pick, {
+          ...unitOpts,
+          type: UnitEventType.WRITE_OFF,
+          toStatus: UnitStatus.WRITTEN_OFF,
+        });
+        return res;
+      }
+      const res =
+        action === 'mark'
+          ? await this.markDamaged(tx, {
+              ...pinned,
+              orderItemId: dto.orderItemId,
+              trace,
+            })
+          : await this.repairDamaged(tx, { ...pinned, trace });
+      await this.units.split(tx, pick, trace, {
+        ...unitOpts,
+        isSellable: action === 'repair',
+        type:
+          action === 'mark' ? UnitEventType.MARK_DAMAGED : UnitEventType.REPAIR,
+      });
+      return res;
     });
     // Đánh dấu hỏng làm kệ vơi như bán: có thể vừa chạm ngưỡng cảnh báo.
     if (action === 'mark') {

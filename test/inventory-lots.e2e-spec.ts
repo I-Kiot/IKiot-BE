@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaModule } from './../src/prisma/prisma.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { InventoryService } from './../src/modules/inventories/inventories.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { NotificationService } from './../src/modules/notifications/notifications.service';
 import {
   InventoryRefType,
@@ -67,6 +68,7 @@ describe('InventoryService stock primitives (lots, ledger)', () => {
       imports: [PrismaModule],
       providers: [
         InventoryService,
+        StockUnitLedger,
         { provide: NotificationService, useValue: {} },
       ],
     }).compile();

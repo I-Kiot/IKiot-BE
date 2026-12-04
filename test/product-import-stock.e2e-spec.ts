@@ -15,6 +15,7 @@ import {
 import { SubscriptionService } from './../src/modules/subscriptions/subscriptions.service';
 import { StockMovementService } from './../src/modules/stock-movement-requests/stock-movement-requests.service';
 import { InventoryService } from './../src/modules/inventories/inventories.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { NotificationService } from './../src/modules/notifications/notifications.service';
 import { SupplierService } from './../src/modules/suppliers/suppliers.service';
 import { ErrorCode } from './../src/common/errors/error-codes';
@@ -108,6 +109,7 @@ describe('ProductImportService - opening stock', () => {
         ProductImportService,
         StockMovementService,
         InventoryService,
+        StockUnitLedger,
         {
           provide: SubscriptionService,
           useValue: { assertQuota: async () => {} },
