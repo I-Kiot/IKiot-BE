@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -12,9 +14,16 @@ import {
 } from '../../common/constants/stock-unit';
 import { ProductItemType } from '../../common/constants/product-status';
 import { ErrorCode } from '../../common/errors/error-codes';
+import {
+  StorageNodeType,
+  STOCK_HOLDING_TYPES,
+} from '../../common/constants/storage-node';
+import type { AuthUser } from '../../common/types/auth-user.type';
+import { canActAt } from '../../common/utils/location-access';
 import { paginate, skipFor } from '../../common/utils/pagination';
 import { personName } from '../../common/utils/user-profile';
 import { PrismaService } from '../../prisma/prisma.service';
+import { MoveUnitsDto } from './dto/move-units.dto';
 import { QueryStockUnitsDto } from './dto/query-stock-units.dto';
 import { StockUnitLedger } from './stock-unit-ledger.service';
 
@@ -146,6 +155,9 @@ export class StockUnitsService {
       ...(q.productItemId ? { productItemId: q.productItemId } : {}),
       ...(q.locationId ? { locationId: q.locationId } : {}),
       ...(q.storageNodeId ? { storageNodeId: q.storageNodeId } : {}),
+      ...(q.unplaced
+        ? { storageNodeId: null, status: UnitStatus.IN_STOCK }
+        : {}),
       ...(q.movementId
         ? {
             OR: [
@@ -216,6 +228,223 @@ export class StockUnitsService {
       ),
       summary: { byStatus },
     };
+  }
+
+  /** Cất hàng / chuyển ô cho các chiếc IN_STOCK cùng một nơi; một transaction, khoá hàng chống tranh chấp. */
+  async move(user: AuthUser, tenantId: string, dto: MoveUnitsDto) {
+    const serials = dto.serials ?? [];
+    const unitIds = dto.unitIds ?? [];
+    if (serials.length + unitIds.length === 0) {
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_FAILED,
+        message: 'Provide at least one serial or unit id',
+      });
+    }
+    const dupes = [
+      ...new Set([
+        ...serials.filter((v, i) => serials.indexOf(v) !== i),
+        ...unitIds.filter((v, i) => unitIds.indexOf(v) !== i),
+      ]),
+    ];
+    if (dupes.length > 0) {
+      throw new BadRequestException({
+        code: ErrorCode.STOCK_UNIT_DUPLICATE_IN_REQUEST,
+        message: `Duplicate units: ${dupes.join(', ')}`,
+      });
+    }
+    const target = dto.toStorageNodeId ?? null;
+
+    return this.prisma.$transaction(async (tx) => {
+      // Khoá và đọc các chiếc theo serial / id
+      const conds: Prisma.Sql[] = [];
+      if (serials.length) {
+        conds.push(Prisma.sql`u.serial_code IN (${Prisma.join(serials)})`);
+      }
+      if (unitIds.length) {
+        conds.push(Prisma.sql`u.id IN (${Prisma.join(unitIds)})`);
+      }
+      const rows = await tx.$queryRaw<
+        {
+          id: string;
+          serial_code: string;
+          status: string;
+          location_id: string | null;
+          storage_node_id: string | null;
+        }[]
+      >(Prisma.sql`
+        SELECT u.id, u.serial_code, u.status, u.location_id, u.storage_node_id
+        FROM stock_units u
+        WHERE u.tenant_id = ${tenantId} AND (${Prisma.join(conds, ' OR ')})
+        ORDER BY u.id
+        FOR UPDATE`);
+      const known = new Set([
+        ...rows.map((r) => r.serial_code),
+        ...rows.map((r) => r.id),
+      ]);
+      const missing = [...serials, ...unitIds].filter((k) => !known.has(k));
+      if (missing.length > 0) {
+        throw new NotFoundException({
+          code: ErrorCode.STOCK_UNIT_NOT_FOUND,
+          message: `Stock unit not found: ${missing.join(', ')}`,
+        });
+      }
+      // Một chiếc gửi cả bằng serial lẫn id thì coi là trùng
+      if (rows.length !== serials.length + unitIds.length) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_DUPLICATE_IN_REQUEST,
+          message: 'The same unit is given twice',
+        });
+      }
+      const bad = rows.find(
+        (r) => r.status !== UnitStatus.IN_STOCK || !r.location_id,
+      );
+      if (bad) {
+        throw new ConflictException({
+          code: ErrorCode.STOCK_UNIT_NOT_AVAILABLE,
+          message: `Unit ${bad.serial_code} is ${bad.status} and cannot be placed`,
+        });
+      }
+      const locationIds = new Set(rows.map((r) => r.location_id));
+      if (locationIds.size !== 1) {
+        throw new BadRequestException({
+          code: ErrorCode.STORAGE_NODE_WRONG_LOCATION,
+          message: 'All units must be at the same location',
+        });
+      }
+      const locationId = rows[0].location_id as string;
+      const location = await tx.location.findFirst({
+        where: { id: locationId, tenantId },
+        select: { id: true, type: true },
+      });
+      if (!location || !canActAt(user, location)) {
+        throw new ForbiddenException({
+          code: ErrorCode.STORAGE_LAYOUT_LOCATION_DENIED,
+          message: 'You cannot move units at this location',
+        });
+      }
+
+      let toCode: string | null = null;
+      if (target) {
+        // Khoá ô đích để hai lần cất đồng thời không cùng qua kiểm sức chứa
+        const nodes = await tx.$queryRaw<
+          {
+            id: string;
+            code: string;
+            type: string;
+            status: string;
+            location_id: string;
+            capacity: number | null;
+          }[]
+        >(Prisma.sql`
+          SELECT id, code, type, status, location_id, capacity
+          FROM storage_nodes
+          WHERE id = ${target} AND tenant_id = ${tenantId}
+          FOR UPDATE`);
+        const node = nodes[0];
+        if (!node || node.status === 'DELETED') {
+          throw new NotFoundException({
+            code: ErrorCode.STORAGE_NODE_NOT_FOUND,
+            message: 'Storage node not found',
+          });
+        }
+        if (node.location_id !== locationId) {
+          throw new BadRequestException({
+            code: ErrorCode.STORAGE_NODE_WRONG_LOCATION,
+            message: 'The storage node belongs to another location',
+          });
+        }
+        if (!STOCK_HOLDING_TYPES.includes(node.type as StorageNodeType)) {
+          throw new BadRequestException({
+            code: ErrorCode.STORAGE_NODE_NOT_HOLDING,
+            message: `A ${node.type} cannot hold units`,
+          });
+        }
+        if (node.status !== 'ACTIVE') {
+          throw new ConflictException({
+            code: ErrorCode.STORAGE_NODE_NOT_HOLDING,
+            message: 'The storage node is not active',
+          });
+        }
+        toCode = node.code;
+        const incoming = rows.filter((r) => r.storage_node_id !== target);
+        if (
+          node.capacity !== null &&
+          incoming.length > 0 &&
+          !dto.allowOverCapacity
+        ) {
+          const current = await tx.stockUnit.count({
+            where: {
+              tenantId,
+              storageNodeId: target,
+              status: UnitStatus.IN_STOCK,
+            },
+          });
+          if (current + incoming.length > node.capacity) {
+            throw new ConflictException({
+              code: ErrorCode.STORAGE_NODE_FULL,
+              message: `Storage node ${node.code} is full`,
+              details: {
+                capacity: node.capacity,
+                current,
+                free: Math.max(0, node.capacity - current),
+                requested: incoming.length,
+              },
+            });
+          }
+        }
+      }
+
+      const moving = rows.filter((r) => r.storage_node_id !== target);
+      const now = new Date();
+      // Gom theo ô cũ để updateMany có điều kiện trạng thái và ô cũ
+      const res = await tx.stockUnit.updateMany({
+        where: {
+          tenantId,
+          id: { in: moving.map((r) => r.id) },
+          status: UnitStatus.IN_STOCK,
+          locationId,
+        },
+        data: { storageNodeId: target, lastMovedAt: now },
+      });
+      if (res.count !== moving.length) {
+        throw new ConflictException({
+          code: ErrorCode.STOCK_UNIT_STATE_CONFLICT,
+          message: 'Unit state changed concurrently (move)',
+        });
+      }
+      if (moving.length > 0) {
+        await tx.stockUnitEvent.createMany({
+          data: moving.map((r) => ({
+            tenantId,
+            unitId: r.id,
+            type: r.storage_node_id
+              ? UnitEventType.MOVE_BIN
+              : UnitEventType.PUTAWAY,
+            fromStatus: UnitStatus.IN_STOCK,
+            toStatus: UnitStatus.IN_STOCK,
+            fromLocationId: locationId,
+            toLocationId: locationId,
+            fromStorageNodeId: r.storage_node_id,
+            toStorageNodeId: target,
+            autoAssigned: false,
+            note: dto.note ?? null,
+            actorId: user.userId,
+          })),
+        });
+      }
+      const units = await tx.stockUnit.findMany({
+        where: { tenantId, id: { in: moving.map((r) => r.id) } },
+        select: {
+          id: true,
+          serialCode: true,
+          status: true,
+          locationId: true,
+          storageNode: { select: { id: true, code: true, name: true } },
+        },
+        orderBy: [{ unitNo: 'asc' }, { id: 'asc' }],
+      });
+      return { moved: moving.length, toCode, units };
+    });
   }
 
   findOne(tenantId: string, id: string) {

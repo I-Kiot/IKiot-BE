@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Post,
   Put,
   Query,
 } from '@nestjs/common';
@@ -13,6 +14,7 @@ import { Permissions } from '../../common/decorators/permissions.decorator';
 import { EmitsChange } from '../../common/realtime/emits-change.decorator';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { requireTenantId } from '../../common/utils/tenant-scope';
+import { MoveUnitsDto } from './dto/move-units.dto';
 import { QueryStockUnitsDto } from './dto/query-stock-units.dto';
 import { SetTrackingDto } from './dto/set-tracking.dto';
 import { StockUnitChanges } from './stock-units.change-template';
@@ -51,6 +53,13 @@ export class StockUnitsController {
       productItemId,
       dto.mode,
     );
+  }
+
+  @Permissions('stock_units', 'move')
+  @EmitsChange(StockUnitChanges.unitsMoved)
+  @Post('move')
+  move(@CurrentUser() user: AuthUser, @Body() dto: MoveUnitsDto) {
+    return this.service.move(user, requireTenantId(user), dto);
   }
 
   @Permissions('stock_units', 'read')

@@ -30,4 +30,16 @@ export const StockUnitChanges = {
     summary: ({ actor, code }) =>
       `${actor} vừa đổi chế độ theo dõi từng chiếc${code ? ` của ${code}` : ''}`,
   },
+  unitsMoved: {
+    action: ChangeAction.STOCK_UNITS_MOVED,
+    subject: ChangeResource.STOCK_UNITS,
+    also: [ChangeResource.WAREHOUSE_LAYOUTS],
+    quiet: true,
+    extract: ({ body }: ChangeExtractContext): ChangeTarget => ({
+      subjectId: null,
+      code: readString(body, 'toCode'),
+    }),
+    summary: ({ actor, code }) =>
+      `${actor} vừa cất / chuyển ô hàng${code ? ` sang ${code}` : ''}`,
+  },
 } satisfies Record<string, ChangeSpec>;
