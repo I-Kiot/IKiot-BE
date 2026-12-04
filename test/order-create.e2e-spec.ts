@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaModule } from './../src/prisma/prisma.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { OrderService } from './../src/modules/orders/orders.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { OrderPricingService } from './../src/modules/orders/order-pricing.service';
 import { ManualOrderService } from './../src/modules/orders/manual-order.service';
 import { OrderCustomizationService } from './../src/modules/orders/order-customization.service';
@@ -101,6 +102,7 @@ describe('POST /orders – ManualOrderService.create', () => {
       providers: [
         InvoiceService,
         OrderService,
+        StockUnitLedger,
         OrderPricingService,
         ManualOrderService,
         OrderCustomizationService,

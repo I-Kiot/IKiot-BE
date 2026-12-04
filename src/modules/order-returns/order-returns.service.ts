@@ -17,6 +17,9 @@ import { derivePaymentStatus, paymentRowsOf } from '../orders/payment-status';
 import { netLineValues } from '../orders/sales-math';
 import { sliceValue, toDong } from '../../common/utils/money';
 import { PrismaService } from '../../prisma/prisma.service';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { returnLineStock } from '../orders/order-line-units';
+import { UnitEventType } from '../../common/constants/stock-unit';
 import { InventoryService } from '../inventories/inventories.service';
 import { OrderService } from '../orders/orders.service';
 import { canTransition } from '../orders/order-status';
@@ -170,6 +173,7 @@ export class OrderReturnService {
     private readonly inventory: InventoryService,
     private readonly orders: OrderService,
     private readonly invoices: InvoiceService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   async findAll(user: AuthUser, tenantId: string, query: QueryOrderReturnDto) {
@@ -692,12 +696,20 @@ export class OrderReturnService {
           label,
         );
 
-        await this.inventory.returnDrawn(tx, {
+        const serialIds = await this.units.serialItemIds(tx, tenantId, [
+          item.productItemId,
+        ]);
+        await returnLineStock(tx, this.inventory, this.units, {
           tenantId,
           productItemId: item.productItemId,
           toLocationId,
           quantity: line.quantity,
-          drawnBy: { orderItemId: line.orderItemId },
+          orderItemId: line.orderItemId,
+          serial: serialIds.has(item.productItemId),
+          serials: verdict.serials,
+          eventType: UnitEventType.RETURN,
+          ref: { type: InventoryRefType.ORDER_RETURN, id },
+          actorId: user.userId,
           ledger: {
             type:
               condition === ReturnCondition.GOOD
