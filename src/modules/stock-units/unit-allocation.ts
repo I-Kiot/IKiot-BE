@@ -1,14 +1,5 @@
 import { ErrorCode } from '../../common/errors/error-codes';
-
-// TODO: gộp với LotSlice / LotTrace của inventories khi task BE-3 xong.
-export interface LotSlice {
-  lotId: string;
-  quantity: number;
-}
-
-export interface LotTrace {
-  placed: { fromLotId: string | null; toLotId: string; quantity: number }[];
-}
+import type { LotSlice, LotTrace } from '../inventories/lot-allocation';
 
 /** Gom các chiếc theo lô, giữ thứ tự lô xuất hiện đầu tiên. */
 export function groupPinnedLots(
