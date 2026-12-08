@@ -1140,3 +1140,30 @@ FE
 - Chưa có cờ bắt buộc quét theo SKU và công cụ đổi chiếc khi tự gán sai.
 - Link từ timeline sang đơn hoàn chỉ mở danh sách `/order-returns` (trang đó chưa lọc theo mã).
 - 7 test e2e và 8 suite unit fail sẵn trên dev, chưa tìm nguyên nhân.
+
+## 2026-12-08 - Gộp "Cất hàng / đổi ô" vào màn Sơ đồ kho, chạy thử luồng từng chiếc trên trình duyệt
+
+Nhánh `feat/hungld-stock-units-warehouse-layout`. Lần này chỉ đổi FE (commit `c6f7970`, `d51bcd6`, `6a01337`), BE không đổi code.
+
+**Đã làm**
+
+FE
+- Cất hàng / đổi ô thành một chế độ của màn chi tiết sơ đồ kho (`/exchange/warehouse-layout/:locationId?type=…&mode=putaway`), nút chuyển "Sắp xếp sơ đồ" / "Cất hàng / đổi ô" ở góc phải tiêu đề, chỉ hiện khi có `stock_units:move`.
+- `putaway/_components/putaway-scanner.tsx` chuyển thành `warehouse-layout/_components/putaway-panel.tsx`; panel dùng chung nodes và độ đầy của màn sơ đồ, không tự gọi API sơ đồ nữa.
+- Chọn ô đích bằng ba cách: quét / gõ mã ô, bấm ô trên 3D, hoặc bấm kệ trên 2D rồi chọn trong lưới ô của kệ (chia theo tầng, tô màu theo độ đầy cùng thang với 3D, hiện số chiếc). Ô đích làm sáng kệ chứa nó trên sơ đồ.
+- Ở chế độ cất hàng: ẩn form kích thước mặt bằng, nút lưu và bảng mẫu kệ; khoá kéo thả để không lỡ tay xê dịch kệ.
+- `/exchange/putaway` giữ lại để link cũ không gãy: chuyển thẳng tới sơ đồ của nơi đang chọn ở thanh bên (hoặc nơi được gán), không có thì về danh sách sơ đồ.
+- Bỏ mục "Cất hàng / đổi ô" khỏi menu Giao dịch (và khỏi `nav-leaf-permissions.ts`). Người có `stock_units:move` mà thiếu `warehouse_layout:read` không mất gì: trang cũ vốn đã cần quyền đọc sơ đồ.
+- Chi tiết phiên bản: nút "Theo dõi từng chiếc" đổi thành "Bật theo dõi từng chiếc", nằm trong khung ngay dưới dòng "Phiên bản này chưa theo dõi từng chiếc…".
+
+**Đã kiểm chứng**
+- FE: `tsc` sạch, eslint sạch trên các file đổi, `verify-*-permissions` qua.
+- Chạy trên trình duyệt với BE thật (dev DB `ikiot_db`, đã `migrate deploy` đủ 55 migration ở máy local): bật theo dõi cho `IKI-TEE-TRG-M` (sinh 32 chiếc), tạo mặt bằng CN Hà Nội, mẫu kệ "Kệ áo 5x4", đặt kệ A-01 (tự sinh 20 ô), cất chiếc bằng quét và bằng tab "Chưa cất", tìm serial làm sáng kệ và "Đi tới" bay camera 3D, cất qua lưới ô ở chế độ mới (số chưa cất và độ đầy ô cập nhật ngay), `/exchange/putaway` chuyển hướng đúng, Lịch sử hành động ghi đủ thao tác stock-units / warehouse-layouts / rack-templates.
+
+**Chưa kiểm chứng / còn lại**
+- Màn gộp chưa thử trên điện thoại / màn hẹp (panel lên trên, sơ đồ xuống dưới; 3D có thể nặng trên máy yếu).
+- Danh sách sơ đồ kho chưa giữ chế độ: bấm "Mở" luôn vào chế độ sắp xếp.
+- Thấy khi chạy thử: quét serial liên tiếp nhanh ở ô quét chiếc có thể rơi mã khi lần tra trước chưa xong (gõ U1, U2, U3 liền nhau chỉ nhận U1). Chưa sửa.
+- "Đi tới" ở 3D đưa camera quá sát kệ, lăn chuột hầu như không lùi ra được. Chưa sửa.
+- Chưa demo: quét serial khi chuyển kho, in tem QR, xử lý chiếc hỏng, chiếc rời ô khi bán / đóng gói.
+- IP trong Lịch sử hành động luôn là 127.0.0.1 khi chạy local là đúng (loopback). Môi trường sau proxy phải đặt `TRUST_PROXY=1`, nếu không sẽ ghi IP của proxy; `.env` local hiện không có biến này.
