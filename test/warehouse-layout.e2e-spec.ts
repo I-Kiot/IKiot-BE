@@ -169,7 +169,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     const dup = service.createRack(owner, tenantId, locA, {
       code: 'A1-R1',
       posX: 0,
-      posY: 0,
+      posY: 5,
       templateId: tpl.id,
     });
     await expect(dup).rejects.toMatchObject({
@@ -392,7 +392,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     const zone = await service.createNode(owner, tenantId, locA, {
       type: 'FLOOR_ZONE',
       code: 'F1',
-      posX: 0,
+      posX: 12,
       posY: 0,
       width: 2,
       depth: 2,
@@ -414,6 +414,174 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     ).rejects.toMatchObject({
       response: { code: ErrorCode.STORAGE_NODE_CODE_TAKEN },
     });
+  });
+
+  it('renaming a rack renames its levels and bins, freeing the old code', async () => {
+    const spec = {
+      rackType: 'SHELVING' as const,
+      bays: 2,
+      levels: 2,
+      slotsPerBay: 1,
+      sides: 1,
+      bayWidth: 1,
+      depth: 1,
+      levelHeights: [1, 1],
+    };
+    const res = await service.createRack(owner, tenantId, locA, {
+      code: 'RN-1',
+      posX: 12,
+      posY: 3,
+      spec,
+    });
+    const renamed = await service.updateNode(owner, tenantId, res.rack.id, {
+      code: 'RN-2',
+    });
+    expect(renamed.code).toBe('RN-2');
+    const kids = await prisma.storageNode.findMany({
+      where: { id: { in: res.children.map((c) => c.id) } },
+      select: { code: true },
+    });
+    expect(kids.map((k) => k.code).sort()).toEqual([
+      'RN-2-L1',
+      'RN-2-L1-B01',
+      'RN-2-L1-B02',
+      'RN-2-L2',
+      'RN-2-L2-B01',
+      'RN-2-L2-B02',
+    ]);
+    await expect(
+      service.createRack(owner, tenantId, locA, {
+        code: 'RN-1',
+        posX: 12,
+        posY: 5,
+        spec,
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it('keeps racks inside the floor, under the ceiling and off each other', async () => {
+    // Sàn 20 x 15 x 6 m; RN-2 (2 x 1) nằm ở (12, 3).
+    const spec = {
+      rackType: 'SHELVING' as const,
+      bays: 1,
+      levels: 2,
+      slotsPerBay: 1,
+      sides: 1,
+      bayWidth: 1,
+      depth: 1,
+      levelHeights: [1, 1],
+    };
+    const place = (posX: number, posY: number, s = spec) =>
+      service.createRack(owner, tenantId, locA, {
+        code: 'SP-1',
+        posX,
+        posY,
+        spec: s,
+      });
+    await expect(place(12.5, 3)).rejects.toMatchObject({
+      status: 409,
+      response: { code: ErrorCode.STORAGE_NODE_OVERLAP, conflictCode: 'RN-2' },
+    });
+    await expect(place(19.5, 0)).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_OUTSIDE_FLOOR },
+    });
+    await expect(
+      place(12, 10, { ...spec, levelHeights: [4, 3] }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_TOO_TALL, maxHeight: 6 },
+    });
+    const ok = await place(12, 10);
+
+    // Kéo lên RN-2 thì không lưu, version giữ nguyên
+    await expect(
+      service.saveArrangement(owner, tenantId, locA, {
+        version,
+        nodes: [{ id: ok.rack.id, posX: 12, posY: 3 }],
+      }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_OVERLAP },
+    });
+
+    // Tầng 1 cao lên 2 m: tầng 2 dịch lên, kệ cao 3 m
+    const level1 = ok.children.find((c) => c.code === 'SP-1-L1')!;
+    await service.updateNode(owner, tenantId, level1.id, { height: 2 });
+    const after = await prisma.storageNode.findMany({
+      where: { id: { in: [ok.rack.id, ...ok.children.map((c) => c.id)] } },
+      select: { code: true, posZ: true, height: true, rackSpec: true },
+    });
+    const byCode = new Map(after.map((n) => [n.code, n]));
+    expect(byCode.get('SP-1-L1')).toMatchObject({ posZ: 0, height: 2 });
+    expect(byCode.get('SP-1-L1-B01')).toMatchObject({ posZ: 0, height: 2 });
+    expect(byCode.get('SP-1-L2')).toMatchObject({ posZ: 2, height: 1 });
+    expect(byCode.get('SP-1-L2-B01')).toMatchObject({ posZ: 2, height: 1 });
+    expect(byCode.get('SP-1')).toMatchObject({
+      height: 3,
+      rackSpec: expect.objectContaining({ levelHeights: [2, 1] }),
+    });
+    await expect(
+      service.updateNode(owner, tenantId, level1.id, { height: 5.5 }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_TOO_TALL },
+    });
+
+    // Đổi cả các tầng một lần, không dựng lại: giữ ô, kệ vẫn cao 3 m
+    await service.setLevelHeights(owner, tenantId, ok.rack.id, [1.5, 1.5]);
+    const restacked = await prisma.storageNode.findMany({
+      where: { id: { in: [ok.rack.id, ...ok.children.map((c) => c.id)] } },
+      select: { code: true, posZ: true, height: true, rackSpec: true },
+    });
+    const byCode2 = new Map(restacked.map((n) => [n.code, n]));
+    expect(byCode2.get('SP-1-L2-B01')).toMatchObject({
+      posZ: 1.5,
+      height: 1.5,
+    });
+    expect(byCode2.get('SP-1')).toMatchObject({
+      height: 3,
+      rackSpec: expect.objectContaining({ levelHeights: [1.5, 1.5] }),
+    });
+    await expect(
+      service.setLevelHeights(owner, tenantId, ok.rack.id, [1, 1, 1]),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.VALIDATION_FAILED },
+    });
+    await expect(
+      service.setLevelHeights(owner, tenantId, ok.rack.id, [3, 3]),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_TOO_TALL },
+    });
+
+    // Ô và kích thước kệ đi theo thông số kệ
+    const bin = ok.children.find((c) => c.type === 'BIN')!;
+    for (const id of [bin.id, ok.rack.id]) {
+      await expect(
+        service.updateNode(owner, tenantId, id, { width: 3 }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.STORAGE_NODE_SIZE_FROM_RACK },
+      });
+    }
+
+    // Thu nhỏ mặt bằng không được cắt mất kệ
+    await expect(
+      service.upsertLayout(owner, tenantId, locA, { width: 20, depth: 10.5 }),
+    ).rejects.toMatchObject({
+      response: {
+        code: ErrorCode.STORAGE_LAYOUT_TOO_SMALL,
+        nodeCodes: expect.arrayContaining(['SP-1']),
+      },
+    });
+    await expect(
+      service.upsertLayout(owner, tenantId, locA, {
+        width: 20,
+        depth: 15,
+        height: 2.5,
+      }),
+    ).rejects.toMatchObject({
+      response: {
+        code: ErrorCode.STORAGE_LAYOUT_TOO_SMALL,
+        nodeCodes: expect.arrayContaining(['SP-1']),
+      },
+    });
+    await service.deleteNode(owner, tenantId, ok.rack.id);
   });
 
   it('computes occupancy, unplaced units, search, contents and placements', async () => {
@@ -457,7 +625,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     const zone1 = await service.createNode(owner, tenantId, locA, {
       type: 'FLOOR_ZONE',
       code: 'OC-F1',
-      posX: 0,
+      posX: 15,
       posY: 0,
       width: 2,
       depth: 2,
@@ -466,7 +634,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     const zone2 = await service.createNode(owner, tenantId, locA, {
       type: 'FLOOR_ZONE',
       code: 'OC-F2',
-      posX: 3,
+      posX: 18,
       posY: 0,
       width: 2,
       depth: 2,
@@ -586,8 +754,8 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     const area = await service.createNode(owner, tenantId, locA, {
       type: 'AREA',
       code: 'OC-AREA',
-      posX: 20,
-      posY: 20,
+      posX: 14,
+      posY: 8,
       width: 5,
       depth: 5,
     });
@@ -595,8 +763,8 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
       type: 'FLOOR_ZONE',
       parentId: area.id,
       code: 'OC-F3',
-      posX: 20,
-      posY: 20,
+      posX: 14,
+      posY: 8,
       width: 1,
       depth: 1,
     });

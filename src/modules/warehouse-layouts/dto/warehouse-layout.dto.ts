@@ -234,6 +234,17 @@ export class SetRackSpecDto {
   spec: RackSpecDto;
 }
 
+export class SetLevelHeightsDto {
+  /** Chiều cao từng tầng, từ dưới lên; đủ số tầng hiện có của kệ. */
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(RACK_LIMITS.levels)
+  @Type(() => Number)
+  @IsNumber({}, { each: true })
+  @Min(0.01, { each: true })
+  levelHeights: number[];
+}
+
 export class UpdateNodeDto {
   @IsOptional()
   @IsString()

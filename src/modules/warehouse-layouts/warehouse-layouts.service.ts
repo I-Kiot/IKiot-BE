@@ -27,8 +27,85 @@ import {
   validateRackSpec,
 } from './rack-generator';
 import { RackTemplatesService } from './rack-templates.service';
+import {
+  cutByResize,
+  firstSpaceConflict,
+  Floor,
+  Footprint,
+  restackLevels,
+  stackLevels,
+  SpaceConflict,
+} from './layout-space';
 
 const DELETED = 'DELETED';
+
+/** Cột cần để đặt một node lên sàn (`toFootprint`). */
+const FOOTPRINT_SELECT = {
+  id: true,
+  code: true,
+  type: true,
+  posX: true,
+  posY: true,
+  width: true,
+  depth: true,
+  height: true,
+  rotation: true,
+} as const satisfies Prisma.StorageNodeSelect;
+
+type FootprintRow = Prisma.StorageNodeGetPayload<{
+  select: typeof FOOTPRINT_SELECT;
+}>;
+
+const toFootprint = (n: FootprintRow): Footprint => ({
+  id: n.id,
+  code: n.code,
+  type: n.type,
+  posX: n.posX ?? 0,
+  posY: n.posY ?? 0,
+  width: n.width ?? 0,
+  depth: n.depth ?? 0,
+  rotation: n.rotation ?? 0,
+  height: n.height,
+});
+
+/** Trường hình học của PATCH /storage-nodes/:id. */
+type GeomKey =
+  'posX' | 'posY' | 'posZ' | 'width' | 'depth' | 'height' | 'rotation';
+
+/**
+ * Toạ độ / kích thước tầng, ô, kệ đi theo thông số kệ; PATCH không được ghi tay (đổi qua dựng lại kệ,
+ * riêng chiều cao một tầng thì PATCH tầng đó). Ghi tay từng là cách làm tầng đè tầng, ô tràn khỏi kệ.
+ */
+const RACK_DERIVED_KEYS: Partial<Record<string, readonly GeomKey[]>> = {
+  [StorageNodeType.RACK]: ['width', 'depth', 'height', 'posZ'],
+  [StorageNodeType.LEVEL]: [
+    'posX',
+    'posY',
+    'posZ',
+    'width',
+    'depth',
+    'rotation',
+  ],
+  [StorageNodeType.BIN]: [
+    'posX',
+    'posY',
+    'posZ',
+    'width',
+    'depth',
+    'height',
+    'rotation',
+  ],
+};
+
+/** Trường PATCH làm đổi chỗ đứng của một vật trên sàn. */
+const FLOOR_KEYS = [
+  'posX',
+  'posY',
+  'width',
+  'depth',
+  'height',
+  'rotation',
+] as const satisfies readonly GeomKey[];
 const CHUNK = 1000;
 
 /** Loại không được làm cha (kệ, tầng, ô do generator quản lý). */
@@ -114,6 +191,18 @@ export class WarehouseLayoutsService {
       select: { id: true },
     });
     if (!existing) {
+      const cut = cutByResize(
+        await this.floorItems(this.prisma, tenantId, locationId),
+        null,
+        { width: dto.width, depth: dto.depth, height: dto.height ?? 6 },
+      );
+      if (cut.length > 0) {
+        throw new BadRequestException({
+          code: ErrorCode.STORAGE_LAYOUT_TOO_SMALL,
+          message: `The new size would cut off ${cut.join(', ')}`,
+          nodeCodes: cut,
+        });
+      }
       try {
         return await this.prisma.storageLayout.create({
           data: {
@@ -132,24 +221,45 @@ export class WarehouseLayoutsService {
         throw error;
       }
     }
-    const claimed = await this.prisma.storageLayout.updateMany({
-      where: {
-        id: existing.id,
-        ...(dto.version !== undefined ? { version: dto.version } : {}),
-      },
-      data: {
+    return this.prisma.$transaction(async (tx) => {
+      const before = await this.lockFloor(tx, locationId);
+      const after: Floor = {
         width: dto.width,
         depth: dto.depth,
-        ...(dto.height !== undefined ? { height: dto.height } : {}),
-        ...(dto.gridStep !== undefined ? { gridStep: dto.gridStep } : {}),
-        version: { increment: 1 },
-        updatedById: user.userId,
-      },
-    });
-    if (claimed.count === 0) throw this.stale();
-    return this.prisma.storageLayout.findUniqueOrThrow({
-      where: { id: existing.id },
-      select: LAYOUT_SELECT,
+        height: dto.height ?? before?.height ?? 6,
+      };
+      // Thu nhỏ mặt bằng không được cắt mất kệ / khu đang vừa.
+      const cut = cutByResize(
+        await this.floorItems(tx, tenantId, locationId),
+        before,
+        after,
+      );
+      if (cut.length > 0) {
+        throw new BadRequestException({
+          code: ErrorCode.STORAGE_LAYOUT_TOO_SMALL,
+          message: `The new size would cut off ${cut.join(', ')}`,
+          nodeCodes: cut,
+        });
+      }
+      const claimed = await tx.storageLayout.updateMany({
+        where: {
+          id: existing.id,
+          ...(dto.version !== undefined ? { version: dto.version } : {}),
+        },
+        data: {
+          width: dto.width,
+          depth: dto.depth,
+          ...(dto.height !== undefined ? { height: dto.height } : {}),
+          ...(dto.gridStep !== undefined ? { gridStep: dto.gridStep } : {}),
+          version: { increment: 1 },
+          updatedById: user.userId,
+        },
+      });
+      if (claimed.count === 0) throw this.stale();
+      return tx.storageLayout.findUniqueOrThrow({
+        where: { id: existing.id },
+        select: LAYOUT_SELECT,
+      });
     });
   }
 
@@ -177,7 +287,7 @@ export class WarehouseLayoutsService {
 
       const inLocation = await tx.storageNode.findMany({
         where: { tenantId, locationId, status: { not: DELETED } },
-        select: { id: true, parentId: true, type: true },
+        select: { ...FOOTPRINT_SELECT, parentId: true },
       });
       const map = new Map(inLocation.map((n) => [n.id, { ...n }]));
       const wanted = new Set([
@@ -203,6 +313,18 @@ export class WarehouseLayoutsService {
           node.parentId = n.parentId;
         }
       }
+      // Chỗ mới của các vật vừa kéo / xoay phải vừa sàn và không đè vật khác.
+      await this.assertSpace(
+        tx,
+        tenantId,
+        locationId,
+        dto.nodes.map((n) => ({
+          ...toFootprint(map.get(n.id)!),
+          posX: n.posX,
+          posY: n.posY,
+          ...(n.rotation !== undefined ? { rotation: n.rotation } : {}),
+        })),
+      );
       for (const n of dto.nodes) {
         await tx.storageNode.update({
           where: { id: n.id },
@@ -235,25 +357,42 @@ export class WarehouseLayoutsService {
     const holding =
       dto.type === StorageNodeType.FLOOR_ZONE ||
       dto.type === StorageNodeType.DISPLAY_ZONE;
+    const id = randomUUID();
     return this.guardCode(() =>
-      this.prisma.storageNode.create({
-        data: {
-          tenantId,
-          locationId,
-          parentId: dto.parentId ?? null,
-          type: dto.type,
-          code: dto.code,
-          name: dto.name ?? null,
-          posX: dto.posX,
-          posY: dto.posY,
-          posZ: 0,
-          width: dto.width,
-          depth: dto.depth,
-          height: dto.height ?? null,
-          rotation: dto.rotation ?? 0,
-          capacity: holding ? (dto.capacity ?? null) : null,
-        },
-        select: NODE_SELECT,
+      this.prisma.$transaction(async (tx) => {
+        await this.assertSpace(tx, tenantId, locationId, [
+          {
+            id,
+            code: dto.code,
+            type: dto.type,
+            posX: dto.posX,
+            posY: dto.posY,
+            width: dto.width,
+            depth: dto.depth,
+            rotation: dto.rotation ?? 0,
+            height: dto.height ?? null,
+          },
+        ]);
+        return tx.storageNode.create({
+          data: {
+            id,
+            tenantId,
+            locationId,
+            parentId: dto.parentId ?? null,
+            type: dto.type,
+            code: dto.code,
+            name: dto.name ?? null,
+            posX: dto.posX,
+            posY: dto.posY,
+            posZ: 0,
+            width: dto.width,
+            depth: dto.depth,
+            height: dto.height ?? null,
+            rotation: dto.rotation ?? 0,
+            capacity: holding ? (dto.capacity ?? null) : null,
+          },
+          select: NODE_SELECT,
+        });
       }),
     );
   }
@@ -302,6 +441,19 @@ export class WarehouseLayoutsService {
     const created = await this.guardCode(() =>
       this.prisma.$transaction(
         async (tx) => {
+          await this.assertSpace(tx, tenantId, locationId, [
+            {
+              id: rackId,
+              code: dto.code,
+              type: StorageNodeType.RACK,
+              posX: dto.posX,
+              posY: dto.posY,
+              width: dims.width,
+              depth: dims.depth,
+              rotation: dto.rotation ?? 0,
+              height: dims.height,
+            },
+          ]);
           await tx.storageNode.create({
             data: {
               id: rackId,
@@ -344,7 +496,7 @@ export class WarehouseLayoutsService {
     nodeId: string,
     dto: UpdateNodeDto,
   ) {
-    await this.loadNode(user, tenantId, nodeId);
+    const node = await this.loadNode(user, tenantId, nodeId);
     const data: Prisma.StorageNodeUncheckedUpdateInput = {};
     for (const key of [
       'code',
@@ -363,13 +515,158 @@ export class WarehouseLayoutsService {
       if (dto[key] !== undefined)
         (data as Record<string, unknown>)[key] = dto[key];
     }
+    const renamed = dto.code !== undefined && dto.code !== node.code;
     return this.guardCode(() =>
-      this.prisma.storageNode.update({
-        where: { id: nodeId },
-        data,
-        select: NODE_SELECT,
+      this.prisma.$transaction(async (tx) => {
+        const current = await tx.storageNode.findUniqueOrThrow({
+          where: { id: nodeId },
+          select: {
+            ...FOOTPRINT_SELECT,
+            posZ: true,
+            parentId: true,
+            levelIndex: true,
+          },
+        });
+        // So với giá trị đang lưu: client gửi lại đúng số cũ thì không tính là sửa.
+        const changes = (key: GeomKey) =>
+          dto[key] !== undefined && dto[key] !== current[key];
+        const locked = (RACK_DERIVED_KEYS[current.type] ?? []).filter(changes);
+        if (locked.length > 0) {
+          throw new BadRequestException({
+            code: ErrorCode.STORAGE_NODE_SIZE_FROM_RACK,
+            message: `${locked.join(', ')} follow the rack spec; rebuild the rack instead`,
+          });
+        }
+        if (current.type === StorageNodeType.LEVEL && changes('height')) {
+          if (!current.parentId || current.levelIndex == null) {
+            throw new BadRequestException({
+              code: ErrorCode.STORAGE_NODE_SIZE_FROM_RACK,
+              message: 'This level has no rack spec to restack',
+            });
+          }
+          const { levelIndex } = current;
+          await this.restackRack(tx, tenantId, current.parentId, (hs) =>
+            restackLevels(hs, levelIndex, dto.height!),
+          );
+        } else if (
+          current.type !== StorageNodeType.LEVEL &&
+          current.type !== StorageNodeType.BIN &&
+          FLOOR_KEYS.some(changes)
+        ) {
+          const next = toFootprint(current);
+          for (const key of FLOOR_KEYS) {
+            if (dto[key] !== undefined) next[key] = dto[key];
+          }
+          await this.assertSpace(tx, tenantId, node.locationId, [next]);
+        }
+        const updated = await tx.storageNode.update({
+          where: { id: nodeId },
+          data,
+          select: NODE_SELECT,
+        });
+        if (renamed) {
+          await this.renameDescendants(tx, tenantId, node, dto.code!);
+        }
+        return updated;
       }),
     );
+  }
+
+  /**
+   * Đổi chiều cao các tầng của một kệ cùng lúc, không dựng lại kệ (`PUT /storage-nodes/:id/level-heights`).
+   * Số tầng giữ nguyên; tầng / ô dịch lên xuống theo nên làm được cả khi kệ đang có hàng.
+   */
+  async setLevelHeights(
+    user: AuthUser,
+    tenantId: string,
+    rackId: string,
+    levelHeights: number[],
+  ) {
+    const node = await this.loadNode(user, tenantId, rackId);
+    if (node.type !== StorageNodeType.RACK) {
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_FAILED,
+        message: 'Only a RACK has level heights',
+      });
+    }
+    await this.prisma.$transaction((tx) =>
+      this.restackRack(tx, tenantId, rackId, (current) => {
+        if (levelHeights.length !== current.length) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_FAILED,
+            message: `The rack has ${current.length} levels; rebuild it to change the number of levels`,
+          });
+        }
+        return stackLevels(levelHeights);
+      }),
+    );
+    return this.rackResult(rackId);
+  }
+
+  /**
+   * Xếp lại các tầng của kệ theo chiều cao mới: các tầng không bao giờ đè nhau; chiều cao kệ và
+   * `rackSpec.levelHeights` đổi theo, và kệ mới không được cao hơn mặt bằng. Không sinh lại ô.
+   */
+  private async restackRack(
+    tx: Db,
+    tenantId: string,
+    rackId: string,
+    restack: (levelHeights: number[]) => ReturnType<typeof stackLevels>,
+  ) {
+    const rack = await tx.storageNode.findFirst({
+      where: { id: rackId, type: StorageNodeType.RACK },
+      select: { ...FOOTPRINT_SELECT, locationId: true, rackSpec: true },
+    });
+    if (!rack?.rackSpec) {
+      throw new BadRequestException({
+        code: ErrorCode.STORAGE_NODE_SIZE_FROM_RACK,
+        message: 'This rack has no rack spec to restack',
+      });
+    }
+    const spec = this.toSpec(rack.rackSpec as unknown as RackSpec);
+    const next = restack(spec.levelHeights);
+    // Kiểm lại theo cùng luật với spec (chiều cao tầng hợp lệ).
+    const nextSpec = this.toSpec({ ...spec, levelHeights: next.levelHeights });
+    await this.assertSpace(tx, tenantId, rack.locationId, [
+      { ...toFootprint(rack), height: next.total },
+    ]);
+    const ids = (
+      await this.subtree(tx, tenantId, rack.locationId, rack.id)
+    ).filter((id) => id !== rack.id);
+    for (let i = 0; i < next.levelHeights.length; i++) {
+      await tx.storageNode.updateMany({
+        where: { id: { in: ids }, levelIndex: i + 1 },
+        data: { posZ: next.posZ[i], height: next.levelHeights[i] },
+      });
+    }
+    await tx.storageNode.update({
+      where: { id: rack.id },
+      data: { height: next.total, rackSpec: { ...nextSpec } },
+    });
+  }
+
+  /**
+   * Mã tầng / ô sinh từ mã kệ (`A-03-L1-B01`), nên đổi mã cha thì đổi tiền tố của cả cây con.
+   * Trước đây chỉ kệ đổi mã: con giữ `A-03-…`, nhãn in sai và kệ mới mã A-03 bị 409 dù không còn kệ A-03.
+   * Con đã được đặt mã tay, không mang tiền tố cũ, thì giữ nguyên.
+   */
+  private async renameDescendants(
+    tx: Db,
+    tenantId: string,
+    node: { id: string; code: string; locationId: string },
+    newCode: string,
+  ) {
+    const ids = (
+      await this.subtree(tx, tenantId, node.locationId, node.id)
+    ).filter((id) => id !== node.id);
+    if (ids.length === 0) return;
+    const prefix = `${node.code}-`;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      await tx.$executeRaw`UPDATE storage_nodes
+        SET code = ${newCode}::text || substr(code, (${node.code.length + 1})::int), updated_at = now()
+        WHERE id = ANY(${ids.slice(i, i + CHUNK)}::text[])
+          AND left(code, (${prefix.length})::int) = ${prefix}::text`;
+    }
   }
 
   /** Đổi thông số kệ: chụp spec mới, soft delete con cũ rồi dựng lại; còn chiếc / placement thì từ chối. */
@@ -399,6 +696,14 @@ export class WarehouseLayoutsService {
           );
           const childIds = subtree.filter((id) => id !== nodeId);
           await this.assertEmpty(tx, tenantId, subtree);
+          // Kệ dựng lại có thể to / cao hơn: chỗ cũ phải còn đủ.
+          const current = await tx.storageNode.findUniqueOrThrow({
+            where: { id: nodeId },
+            select: FOOTPRINT_SELECT,
+          });
+          await this.assertSpace(tx, tenantId, node.locationId, [
+            { ...toFootprint(current), ...dims },
+          ]);
           await this.softDelete(tx, childIds);
           await tx.storageNode.update({
             where: { id: nodeId },
@@ -443,6 +748,75 @@ export class WarehouseLayoutsService {
       code: ErrorCode.STORAGE_LAYOUT_STALE,
       message: 'The layout was changed by someone else, reload and retry',
     });
+  }
+
+  /**
+   * Khoá dòng mặt bằng rồi đọc nó: hai lần ghi không gian của cùng một địa điểm (hai người cùng đặt kệ vào
+   * một chỗ trống) chạy lần lượt, lần sau thấy kệ của lần trước. Chưa có mặt bằng thì null.
+   */
+  private async lockFloor(tx: Db, locationId: string): Promise<Floor | null> {
+    const rows = await tx.$queryRaw<Floor[]>`
+      SELECT width, depth, height FROM storage_layouts
+      WHERE location_id = ${locationId} FOR UPDATE`;
+    return rows[0] ?? null;
+  }
+
+  /** Mọi vật trên sàn (trừ tầng / ô) của địa điểm. */
+  private async floorItems(
+    tx: Db,
+    tenantId: string,
+    locationId: string,
+  ): Promise<Footprint[]> {
+    const rows = await tx.storageNode.findMany({
+      where: {
+        tenantId,
+        locationId,
+        status: { not: DELETED },
+        type: { notIn: [StorageNodeType.LEVEL, StorageNodeType.BIN] },
+      },
+      select: FOOTPRINT_SELECT,
+    });
+    return rows.map(toFootprint);
+  }
+
+  /** Các vật đang đổi phải nằm trong sàn, không cao hơn trần, không đè vật khác; gọi trong transaction. */
+  private async assertSpace(
+    tx: Db,
+    tenantId: string,
+    locationId: string,
+    changed: Footprint[],
+  ) {
+    if (changed.length === 0) return;
+    const floor = await this.lockFloor(tx, locationId);
+    const others = await this.floorItems(tx, tenantId, locationId);
+    const conflict = firstSpaceConflict(changed, others, floor);
+    if (conflict) throw this.spaceError(conflict);
+  }
+
+  private spaceError(c: SpaceConflict) {
+    switch (c.reason) {
+      case 'OVERLAP':
+        return new ConflictException({
+          code: ErrorCode.STORAGE_NODE_OVERLAP,
+          message: `${c.code} overlaps ${c.withCode}`,
+          nodeCode: c.code,
+          conflictCode: c.withCode,
+        });
+      case 'OUTSIDE_FLOOR':
+        return new BadRequestException({
+          code: ErrorCode.STORAGE_NODE_OUTSIDE_FLOOR,
+          message: `${c.code} is outside the floor`,
+          nodeCode: c.code,
+        });
+      case 'TOO_TALL':
+        return new BadRequestException({
+          code: ErrorCode.STORAGE_NODE_TOO_TALL,
+          message: `${c.code} is ${c.height} m tall, the layout is ${c.maxHeight} m`,
+          nodeCode: c.code,
+          height: c.height,
+          maxHeight: c.maxHeight,
+        });
+    }
   }
 
   private toSpec(dto: RackSpecDto | RackSpec): RackSpec {

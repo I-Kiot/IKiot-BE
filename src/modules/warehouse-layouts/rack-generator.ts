@@ -12,7 +12,7 @@ export interface RackSpec {
   bayWidth: number;
   /** Chiều sâu MỘT mặt kệ (m); kệ hai mặt có tổng sâu = depth * sides. */
   depth: number;
-  /** Chiều cao từng tầng từ sàn lên (m), độ dài = levels. */
+  /** Chiều cao của TỪNG tầng (m), xếp chồng từ sàn lên; tổng = chiều cao kệ. Độ dài = levels. */
   levelHeights: number[];
   sides: number;
   binCapacity?: number | null;

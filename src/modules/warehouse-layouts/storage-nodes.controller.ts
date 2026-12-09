@@ -16,7 +16,11 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { requireTenantId } from '../../common/utils/tenant-scope';
 import { UpsertPlacementDto } from './dto/placement.dto';
 import { WarehouseOccupancyService } from './warehouse-occupancy.service';
-import { SetRackSpecDto, UpdateNodeDto } from './dto/warehouse-layout.dto';
+import {
+  SetLevelHeightsDto,
+  SetRackSpecDto,
+  UpdateNodeDto,
+} from './dto/warehouse-layout.dto';
 import { WarehouseLayoutChanges } from './warehouse-layouts.change-template';
 import { WarehouseLayoutsService } from './warehouse-layouts.service';
 
@@ -94,6 +98,23 @@ export class StorageNodesController {
     @Body() dto: SetRackSpecDto,
   ) {
     return this.service.setRackSpec(user, requireTenantId(user), id, dto.spec);
+  }
+
+  /** Đổi chiều cao các tầng mà không dựng lại kệ: giữ ô và hàng, tầng trên dịch theo. */
+  @Permissions('warehouse_layout', 'update')
+  @EmitsChange(WarehouseLayoutChanges.nodeUpdated)
+  @Put(':id/level-heights')
+  setLevelHeights(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetLevelHeightsDto,
+  ) {
+    return this.service.setLevelHeights(
+      user,
+      requireTenantId(user),
+      id,
+      dto.levelHeights,
+    );
   }
 
   @Permissions('warehouse_layout', 'update')
