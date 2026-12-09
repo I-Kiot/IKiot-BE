@@ -29,7 +29,9 @@ import {
 import { RackTemplatesService } from './rack-templates.service';
 import {
   cutByResize,
+  firstLayoutConflict,
   firstSpaceConflict,
+  sizeConflict,
   Floor,
   Footprint,
   restackLevels,
@@ -96,6 +98,13 @@ const RACK_DERIVED_KEYS: Partial<Record<string, readonly GeomKey[]>> = {
     'rotation',
   ],
 };
+
+/** Trường PATCH dời một vật trên sàn: kiểm đủ (trong sàn, không đè vật khác) như đặt mới. */
+const POSITION_KEYS = [
+  'posX',
+  'posY',
+  'rotation',
+] as const satisfies readonly GeomKey[];
 
 /** Trường PATCH làm đổi chỗ đứng của một vật trên sàn. */
 const FLOOR_KEYS = [
@@ -313,8 +322,9 @@ export class WarehouseLayoutsService {
           node.parentId = n.parentId;
         }
       }
-      // Chỗ mới của các vật vừa kéo / xoay phải vừa sàn và không đè vật khác.
-      await this.assertSpace(
+      // Lưu sắp xếp chỉ khi CẢ sàn gọn sau khi dời: sửa kích thước được phép để lại vật đè nhau / lòi ra ngoài,
+      // nên vật chưa dời cũng phải được kéo ra chỗ trống trước (không chỉ vật đang gửi lên).
+      await this.assertLayoutClear(
         tx,
         tenantId,
         locationId,
@@ -557,7 +567,12 @@ export class WarehouseLayoutsService {
           for (const key of FLOOR_KEYS) {
             if (dto[key] !== undefined) next[key] = dto[key];
           }
-          await this.assertSpace(tx, tenantId, node.locationId, [next]);
+          // Dời chỗ thì kiểm đủ như đặt mới; chỉ đổi cỡ thì chỉ cần vừa mặt bằng (đè vật khác thì kéo ra rồi lưu sắp xếp).
+          if (POSITION_KEYS.some(changes)) {
+            await this.assertSpace(tx, tenantId, node.locationId, [next]);
+          } else {
+            await this.assertSize(tx, node.locationId, next);
+          }
         }
         const updated = await tx.storageNode.update({
           where: { id: nodeId },
@@ -627,9 +642,11 @@ export class WarehouseLayoutsService {
     const next = restack(spec.levelHeights);
     // Kiểm lại theo cùng luật với spec (chiều cao tầng hợp lệ).
     const nextSpec = this.toSpec({ ...spec, levelHeights: next.levelHeights });
-    await this.assertSpace(tx, tenantId, rack.locationId, [
-      { ...toFootprint(rack), height: next.total },
-    ]);
+    // Chỉ cần kệ vẫn vừa trần; tầng xếp chồng nên không đè nhau, và chân kệ không đổi.
+    await this.assertSize(tx, rack.locationId, {
+      ...toFootprint(rack),
+      height: next.total,
+    });
     const ids = (
       await this.subtree(tx, tenantId, rack.locationId, rack.id)
     ).filter((id) => id !== rack.id);
@@ -696,14 +713,15 @@ export class WarehouseLayoutsService {
           );
           const childIds = subtree.filter((id) => id !== nodeId);
           await this.assertEmpty(tx, tenantId, subtree);
-          // Kệ dựng lại có thể to / cao hơn: chỗ cũ phải còn đủ.
+          // Kệ dựng lại chỉ cần vừa mặt bằng; to ra mà đè vật khác thì vẫn lưu, kéo ra chỗ trống rồi lưu sắp xếp.
           const current = await tx.storageNode.findUniqueOrThrow({
             where: { id: nodeId },
             select: FOOTPRINT_SELECT,
           });
-          await this.assertSpace(tx, tenantId, node.locationId, [
-            { ...toFootprint(current), ...dims },
-          ]);
+          await this.assertSize(tx, node.locationId, {
+            ...toFootprint(current),
+            ...dims,
+          });
           await this.softDelete(tx, childIds);
           await tx.storageNode.update({
             where: { id: nodeId },
@@ -793,6 +811,29 @@ export class WarehouseLayoutsService {
     if (conflict) throw this.spaceError(conflict);
   }
 
+  /** Sửa kích thước: chỉ cần vừa mặt bằng (không cao hơn trần, không to hơn sàn); gọi trong transaction. */
+  private async assertSize(tx: Db, locationId: string, item: Footprint) {
+    const floor = await this.lockFloor(tx, locationId);
+    const conflict = sizeConflict(item, floor);
+    if (conflict) throw this.spaceError(conflict);
+  }
+
+  /** Lưu sắp xếp: sau khi áp `moved`, mọi vật trên sàn phải nằm trong sàn, dưới trần và không đè nhau. */
+  private async assertLayoutClear(
+    tx: Db,
+    tenantId: string,
+    locationId: string,
+    moved: Footprint[],
+  ) {
+    const floor = await this.lockFloor(tx, locationId);
+    const byId = new Map(moved.map((m) => [m.id, m]));
+    const items = (await this.floorItems(tx, tenantId, locationId)).map(
+      (f) => byId.get(f.id) ?? f,
+    );
+    const conflict = firstLayoutConflict(items, floor);
+    if (conflict) throw this.spaceError(conflict);
+  }
+
   private spaceError(c: SpaceConflict) {
     switch (c.reason) {
       case 'OVERLAP':
@@ -815,6 +856,16 @@ export class WarehouseLayoutsService {
           nodeCode: c.code,
           height: c.height,
           maxHeight: c.maxHeight,
+        });
+      case 'TOO_BIG':
+        return new BadRequestException({
+          code: ErrorCode.STORAGE_NODE_TOO_BIG,
+          message: `${c.code} is ${c.width} x ${c.depth} m, the floor is ${c.maxWidth} x ${c.maxDepth} m`,
+          nodeCode: c.code,
+          width: c.width,
+          depth: c.depth,
+          maxWidth: c.maxWidth,
+          maxDepth: c.maxDepth,
         });
     }
   }

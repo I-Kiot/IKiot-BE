@@ -103,7 +103,83 @@ export function insideFloor(
 export type SpaceConflict =
   | { reason: 'OUTSIDE_FLOOR'; code: string }
   | { reason: 'OVERLAP'; code: string; withCode: string }
-  | { reason: 'TOO_TALL'; code: string; height: number; maxHeight: number };
+  | { reason: 'TOO_TALL'; code: string; height: number; maxHeight: number }
+  | {
+      reason: 'TOO_BIG';
+      code: string;
+      width: number;
+      depth: number;
+      maxWidth: number;
+      maxDepth: number;
+    };
+
+/**
+ * Kích thước có vừa mặt bằng không, bỏ qua vị trí: cao không quá trần, và rộng × dài nằm lọt sàn theo một trong
+ * hai chiều (xoay 90° là vừa thì vẫn được). Đây là điều kiện duy nhất khi SỬA kích thước (dựng lại kệ, đổi chiều
+ * cao tầng, đổi cỡ khu): đè vật khác hay lòi ra ngoài sàn ở chỗ đang đứng thì vẫn lưu được, người dùng kéo ra chỗ
+ * trống rồi mới lưu sắp xếp được (`firstLayoutConflict`).
+ */
+export function sizeConflict(
+  f: Footprint,
+  floor: Floor | null,
+): SpaceConflict | null {
+  if (!floor) return null;
+  if (f.height != null && f.height > floor.height + EPS) {
+    return {
+      reason: 'TOO_TALL',
+      code: f.code,
+      height: f.height,
+      maxHeight: floor.height,
+    };
+  }
+  const fits = (w: number, d: number) =>
+    w <= floor.width + EPS && d <= floor.depth + EPS;
+  if (!fits(f.width, f.depth) && !fits(f.depth, f.width)) {
+    return {
+      reason: 'TOO_BIG',
+      code: f.code,
+      width: f.width,
+      depth: f.depth,
+      maxWidth: floor.width,
+      maxDepth: floor.depth,
+    };
+  }
+  return null;
+}
+
+/**
+ * Lỗi đầu tiên trên CẢ mặt bằng (mọi vật, không chỉ vật vừa đổi): dùng khi lưu sắp xếp. Sửa kích thước có thể để
+ * lại vật đè nhau / lòi ra ngoài sàn; sắp xếp chỉ lưu được khi cả sàn đã gọn.
+ */
+export function firstLayoutConflict(
+  items: Footprint[],
+  floor: Floor | null,
+): SpaceConflict | null {
+  for (const f of items) {
+    if (!floor) break;
+    if (f.height != null && f.height > floor.height + EPS) {
+      return {
+        reason: 'TOO_TALL',
+        code: f.code,
+        height: f.height,
+        maxHeight: floor.height,
+      };
+    }
+    if (!insideFloor(f, floor))
+      return { reason: 'OUTSIDE_FLOOR', code: f.code };
+  }
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const a = items[i];
+      const b = items[j];
+      if (mayOverlap(a, b)) continue;
+      if (footprintsOverlap(a, b)) {
+        return { reason: 'OVERLAP', code: a.code, withCode: b.code };
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * Lỗi đầu tiên của các vật đang đổi (`changed`), xét trên sàn sau khi đổi.

@@ -1,10 +1,12 @@
 import {
   Footprint,
   cutByResize,
+  firstLayoutConflict,
   firstSpaceConflict,
   footprintsOverlap,
   insideFloor,
   restackLevels,
+  sizeConflict,
   stackLevels,
 } from './layout-space';
 
@@ -109,5 +111,43 @@ describe('layout-space', () => {
       posZ: [0, 2, 2.5],
       total: 3.75,
     });
+  });
+
+  it('a size edit only has to fit the floor, in either orientation', () => {
+    const wide = { width: 10, depth: 4, height: 3 };
+    // Đè vật khác hay lòi ra ngoài ở chỗ đang đứng không tính.
+    expect(sizeConflict(fp({ id: 'a', posX: 9, width: 3 }), wide)).toBeNull();
+    // 3 x 8 không lọt 10 x 4 theo chiều đứng, nhưng xoay 90° thì lọt.
+    expect(sizeConflict(fp({ id: 'a', width: 3, depth: 8 }), wide)).toBeNull();
+    expect(sizeConflict(fp({ id: 'a', width: 11, depth: 1 }), wide)).toEqual({
+      reason: 'TOO_BIG',
+      code: 'a',
+      width: 11,
+      depth: 1,
+      maxWidth: 10,
+      maxDepth: 4,
+    });
+    expect(sizeConflict(fp({ id: 'a', height: 3.5 }), wide)).toMatchObject({
+      reason: 'TOO_TALL',
+    });
+    expect(sizeConflict(fp({ id: 'a', width: 99 }), null)).toBeNull();
+  });
+
+  it('a layout save checks every node, not only the moved ones', () => {
+    const a = fp({ id: 'a' });
+    const b = fp({ id: 'b', posX: 1 });
+    const c = fp({ id: 'c', posX: 5 });
+    expect(firstLayoutConflict([a, b, c], floor)).toEqual({
+      reason: 'OVERLAP',
+      code: 'a',
+      withCode: 'b',
+    });
+    expect(firstLayoutConflict([a, { ...b, posX: 3 }, c], floor)).toBeNull();
+    expect(
+      firstLayoutConflict([a, fp({ id: 'z', type: 'AREA', width: 9 })], floor),
+    ).toBeNull();
+    expect(firstLayoutConflict([a, fp({ id: 'o', posX: 9.5 })], floor)).toEqual(
+      { reason: 'OUTSIDE_FLOOR', code: 'o' },
+    );
   });
 });

@@ -1316,3 +1316,29 @@ FE
 
 - Dòng «Kéo nền để di chuyển… Đỏ là chồng lấn hoặc ra ngoài sàn» trong `layout-editor-2d.tsx` không còn nằm dưới khung nữa mà là nhãn nổi ở góc dưới trái bên trong khung (`pointer-events-none`, nền mờ, chừa chỗ cho thanh phóng to). Thanh phóng to hạ xuống `bottom-2`.
 - Đã xem trên trình duyệt (CN Hà Nội): nhãn nằm trong khung, không đè thanh phóng to.
+
+## 2026-12-09 – Sơ đồ kho: bỏ dòng số chiếc chưa cất khi chưa chọn ô (chỉ FE)
+
+- `PutawayStart` không hiện «Còn N chiếc chưa cất» / «Mọi chiếc ở nơi này đã có ô» nữa vì dễ đọc nhầm là nói về ô. Số chiếc chưa cất chỉ hiện khi đã mở một ô (tab «Chưa cất (N)»). Bỏ prop `occupancy` của `PutawayStart`. Chưa xem lại trên trình duyệt.
+
+## 2026-12-09 – Sơ đồ kho: «Rộng / Dài» thay cho «Rộng / Sâu», hai cạnh hai màu (chỉ FE)
+
+- Nhãn UI đổi «Sâu» thành «Dài» ở form mặt bằng, dialog Sửa, Thêm khu (`rack-palette.tsx`) và mẫu kệ («Dài một mặt (m)»), kèm các câu báo lỗi. Cột DB / API vẫn là `depth`.
+- Màu dùng chung `EDGE_COLORS` trong `layout-geometry.ts`: rộng (trục X) `#ec4899`, dài (trục Y trên 2D / Z trên 3D) `#14b8a6`. Ô nhập «Rộng… / Dài…» có chấm màu tương ứng (`axis-label.tsx`).
+- 2D: viền mặt bằng hai màu kèm số đo «Rộng N m» (trên) và «Dài N m» (bên trái); vật đang chọn có cạnh rộng / dài tô hai màu, thay cho viền xanh. `fitView` chừa lề theo pixel (trên / trái 32px cho số đo, dưới 52px cho dòng gợi ý và thanh phóng to).
+- 3D: viền sàn là dải mỏng hai màu, nhãn số đo vẽ bằng sprite từ canvas (không dùng `Html` của drei vì mỗi nhãn là một React root, unmount lúc đổi tab báo lỗi và có nhãn không hiện). Khung vật đang chọn tô theo trục. Chú thích 3D có thêm «Cạnh rộng / Cạnh dài».
+- Đã xem trên trình duyệt (CN Hà Nội): 2D có viền, số đo và kệ A-04 đang chọn; 3D có viền, hai nhãn và chú thích; console không lỗi sau khi tải lại.
+
+## 2026-12-09 — Sơ đồ kho: sửa kích thước chỉ cần vừa mặt bằng, lưu sắp xếp kiểm cả sàn
+
+- Sửa kích thước khu / kệ, đổi thông số kệ, đổi chiều cao tầng: chỉ chặn khi không vừa mặt bằng (cao hơn trần, hoặc rộng x dài không lọt sàn theo cả hai chiều xoay - mã mới `STORAGE_NODE_TOO_BIG`). Đè lên vật khác hay lòi ra ngoài ở chỗ đang đứng vẫn lưu được (`sizeConflict`, `assertSize`).
+- Lưu sắp xếp giờ kiểm cả sàn chứ không chỉ vật vừa kéo (`firstLayoutConflict`, `assertLayoutClear`): còn vật nào đè nhau / ra ngoài thì không lưu, người dùng phải tự kéo ra chỗ trống. Đặt kệ mới, thêm khu, đổi vị trí qua `updateNode` vẫn kiểm chặt như cũ.
+- FE: dialog «Sửa» báo đỏ và khoá Lưu khi không vừa mặt bằng; đè / lòi ra thì chỉ ghi chú «Vẫn lưu được, nhưng phải kéo … ra chỗ trống thì mới lưu được sắp xếp». Dựng lại kệ và mẫu kệ dùng `floorCheck` (thay `heightCheck`). `draftConflict` xét cả sàn.
+- Đã viết unit test (`layout-space.spec.ts`) và e2e (`warehouse-layout.e2e-spec.ts`) nhưng **chưa chạy**. Đã xem trên trình duyệt dialog Sửa của LD-01: dài 8 m hiện ghi chú, dài 30 m báo không lọt và khoá Lưu (không bấm lưu). Chưa thử lưu thật rồi kéo ra.
+
+## 2026-12-09 – Sơ đồ kho: danh sách và màn chi tiết theo nơi đang chọn ở thanh bên (chỉ FE)
+
+- `/exchange/warehouse-layout` chỉ tải danh sách mọi kho / chi nhánh (và tóm tắt sơ đồ từng nơi) khi thanh bên đang ở «Tổng». Đã chọn sẵn một kho / chi nhánh thì `router.replace` thẳng sang màn chi tiết của nơi đó, không gọi API danh sách; cố vào `/exchange/warehouse-layout` (gõ URL, bấm breadcrumb «Sơ đồ kho») cũng bị chuyển về chi tiết. Nhân viên luôn có `locationKey` là nơi được gán nên luôn vào thẳng chi tiết.
+- Màn chi tiết (`useFollowLocationSwitch` trong `layout-workspace.tsx`) đi theo khi **đổi** nơi ở thanh bên: nơi khác → sơ đồ nơi đó, «Tổng» → danh sách. Không xét giá trị lúc vào màn, để mở một nơi từ danh sách «Tổng» không bị đẩy ngược về danh sách.
+- URL chi tiết dựng bằng `layoutDetailHref` (`warehouse-layout/_components/layout-href.ts`; file riêng vì `page.tsx` của Next không được export hàm khác). `/exchange/putaway` dùng chung hàm này và bỏ nhánh dự phòng đọc `warehouseId` / `branchId` của user: tài khoản có cả hai giờ mở chi nhánh thay vì kho (thực tế nhân viên chỉ ở một nơi).
+- `tsc` (bỏ qua lỗi cũ trong `.next/types`) và eslint sạch. **Chưa xem trên trình duyệt.**

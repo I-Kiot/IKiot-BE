@@ -581,6 +581,8 @@ export const ErrorCode = {
   STORAGE_NODE_OUTSIDE_FLOOR: 'STORAGE_NODE_OUTSIDE_FLOOR',
   /** Kệ / khu cao hơn mặt bằng (body có `nodeCode`, `height`, `maxHeight`). */
   STORAGE_NODE_TOO_TALL: 'STORAGE_NODE_TOO_TALL',
+  /** Kệ / khu rộng hoặc dài hơn mặt bằng, xoay cách nào cũng không lọt (body có `nodeCode`, `width`, `depth`, `maxWidth`, `maxDepth`). */
+  STORAGE_NODE_TOO_BIG: 'STORAGE_NODE_TOO_BIG',
   /** Kích thước của tầng / ô / kệ tính từ thông số kệ, không sửa tay được. */
   STORAGE_NODE_SIZE_FROM_RACK: 'STORAGE_NODE_SIZE_FROM_RACK',
   /** Mặt bằng mới cắt mất kệ / khu đang có (body có `nodeCodes`). */

@@ -560,6 +560,40 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
       });
     }
 
+    // Sửa kích thước chỉ cần vừa sàn: dài 8 m ở (12, 10) lòi ra ngoài sàn vẫn lưu được
+    await service.setRackSpec(owner, tenantId, ok.rack.id, {
+      ...spec,
+      depth: 8,
+    });
+    // ...nhưng chưa dời ra chỗ hợp lệ thì không lưu sắp xếp, kể cả khi chỉ dời nút khác
+    const layoutNow = await prisma.storageLayout.findFirstOrThrow({
+      where: { tenantId, locationId: locA },
+      select: { version: true },
+    });
+    const rn2 = await prisma.storageNode.findFirstOrThrow({
+      where: { tenantId, locationId: locA, code: 'RN-2' },
+      select: { id: true, posX: true, posY: true },
+    });
+    await expect(
+      service.saveArrangement(owner, tenantId, locA, {
+        version: layoutNow.version,
+        nodes: [{ id: rn2.id, posX: Number(rn2.posX), posY: Number(rn2.posY) }],
+      }),
+    ).rejects.toMatchObject({
+      response: {
+        code: ErrorCode.STORAGE_NODE_OUTSIDE_FLOOR,
+        nodeCode: 'SP-1',
+      },
+    });
+    // Không vừa sàn theo cả hai chiều xoay thì không cho sửa
+    await expect(
+      service.setRackSpec(owner, tenantId, ok.rack.id, { ...spec, depth: 21 }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_TOO_BIG },
+    });
+    await service.setRackSpec(owner, tenantId, ok.rack.id, spec);
+    version = layoutNow.version;
+
     // Thu nhỏ mặt bằng không được cắt mất kệ
     await expect(
       service.upsertLayout(owner, tenantId, locA, { width: 20, depth: 10.5 }),
