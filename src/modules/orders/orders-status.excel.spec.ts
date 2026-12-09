@@ -71,6 +71,13 @@ describe('Excel sheet Orders - updateStatus / payOffline', () => {
       realtime as never,
       {} as never,
       {} as never,
+      {
+        ensurePending: jest.fn().mockResolvedValue(undefined),
+        issueForOrder: jest.fn().mockResolvedValue(undefined),
+        voidPending: jest.fn().mockResolvedValue(undefined),
+        adjustForReturn: jest.fn().mockResolvedValue(undefined),
+      } as never,
+      { serialItemIds: jest.fn().mockResolvedValue(new Set()) } as never,
     );
     flows = jest
       .spyOn(service as any, 'writeSaleCashFlows')
@@ -190,7 +197,7 @@ describe('Excel sheet Orders - updateStatus / payOffline', () => {
   describe('payOffline', () => {
     const pending = { status: 'PENDING', paymentMethod: 'SEPAY' };
     const pay = (dto: Record<string, unknown> = {}) =>
-      service.payOffline(owner, TENANT, 'O1', 'U2', dto as never);
+      service.payOffline(owner, TENANT, 'O1', 'U2', dto);
 
     it('UTC035: without customerPay the order is settled in cash for exactly the total', async () => {
       given(pending, { ...pending, status: 'COMPLETED' });

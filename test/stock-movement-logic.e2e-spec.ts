@@ -6,6 +6,10 @@ import { AppModule } from './../src/app.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { StockMovementService } from './../src/modules/stock-movement-requests/stock-movement-requests.service';
 import { InventoryService } from './../src/modules/inventories/inventories.service';
+import {
+  CreateStockMovementDto,
+  ReceiveMovementDto,
+} from './../src/modules/stock-movement-requests/dto/stock-movement.dto';
 import { ErrorCode } from './../src/common/errors/error-codes';
 import { SystemRole } from './../src/common/constants/system-role';
 import type { AuthUser } from './../src/common/types/auth-user.type';
@@ -243,10 +247,7 @@ describe('stock movement logic', () => {
   });
 
   it('rejects fractional quantities instead of truncating them', async () => {
-    const { ValidationPipe: Pipe } = await import('@nestjs/common');
-    const { CreateStockMovementDto, ReceiveMovementDto } =
-      await import('./../src/modules/stock-movement-requests/dto/stock-movement.dto');
-    const pipe = new Pipe({ transform: true });
+    const pipe = new ValidationPipe({ transform: true });
     const item = randomUUID();
     await expect(
       pipe.transform(
