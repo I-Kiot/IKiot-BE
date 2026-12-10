@@ -370,19 +370,7 @@ export class WarehouseLayoutsService {
     const id = randomUUID();
     return this.guardCode(() =>
       this.prisma.$transaction(async (tx) => {
-        await this.assertSpace(tx, tenantId, locationId, [
-          {
-            id,
-            code: dto.code,
-            type: dto.type,
-            posX: dto.posX,
-            posY: dto.posY,
-            width: dto.width,
-            depth: dto.depth,
-            rotation: dto.rotation ?? 0,
-            height: dto.height ?? null,
-          },
-        ]);
+        // Như đặt kệ: khu mới là bản nháp, không xét chỗ đặt; lưu sắp xếp mới kiểm cả sàn (2026-12-10).
         return tx.storageNode.create({
           data: {
             id,
@@ -407,7 +395,7 @@ export class WarehouseLayoutsService {
     );
   }
 
-  /** Tạo kệ từ mẫu hoặc thông số, kèm LEVEL + BIN, trong một transaction. */
+  /** Tạo kệ từ mẫu hoặc thông số, kèm LEVEL + BIN, trong một transaction. Không xét chỗ đặt (xem dưới). */
   async createRack(
     user: AuthUser,
     tenantId: string,
@@ -451,19 +439,8 @@ export class WarehouseLayoutsService {
     const created = await this.guardCode(() =>
       this.prisma.$transaction(
         async (tx) => {
-          await this.assertSpace(tx, tenantId, locationId, [
-            {
-              id: rackId,
-              code: dto.code,
-              type: StorageNodeType.RACK,
-              posX: dto.posX,
-              posY: dto.posY,
-              width: dims.width,
-              depth: dims.depth,
-              rotation: dto.rotation ?? 0,
-              height: dims.height,
-            },
-          ]);
+          // Đặt kệ là bản nháp trên sàn: không xét vừa sàn / dưới trần / đè vật khác (2026-12-10). Kệ chưa hợp lệ
+          // chặn ở bước lưu sắp xếp (`assertLayoutClear` xét cả sàn), người dùng kéo ra chỗ trống hoặc sửa / xoá.
           await tx.storageNode.create({
             data: {
               id: rackId,
