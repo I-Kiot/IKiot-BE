@@ -1092,3 +1092,253 @@ Nhánh `feat/location-filters-shipper-permissions` ở cả BE và FE (base `dev
 - Chưa chạy unit test (đã sửa `order-handler.spec.ts` theo quy tắc mới) và e2e, chưa `pnpm run build`.
 - Chưa mở trên trình duyệt: màn shipper, các màn bị ẩn với tài khoản STAFF, ô phụ trách.
 - App mobile chưa vẽ hàng trong kiện / phần tiền dù API đã có.
+
+## 2026-12-04 - Theo dõi từng chiếc (serial) và sơ đồ kho 2D / 3D
+
+Nhánh `feat/hungld-stock-units-warehouse-layout` ở cả BE và FE (tách từ `feat/hungld-product-item-detail`, đã merge `origin/dev`). Plan đầy đủ: `~/Desktop/Personal/plans/stock-units-warehouse/plan.md`.
+
+**Đã làm**
+
+BE
+- Migration `20261205100000_stock_units`: `product_items.tracking_mode` (NONE | SERIAL), `unit_seq`; bảng `stock_units` (một dòng một chiếc, có `unit_no`, `lot_id`, `location_id`, `storage_node_id`, `status`, `transfer_count`), `stock_unit_events` (chỉ ghi thêm, trigger chặn UPDATE), `stock_movement_item_units` (chiếc nào đi trên dòng phiếu chuyển). Quyền `stock_units:read|manage|move`.
+- Migration `20261205110000_warehouse_layout`: `storage_nodes` thêm `pos_z`, `depth`, `capacity`, `template_id`, `rack_spec`, `bay/level/slot_index`, loại `FLOOR_ZONE` (cột `height` cũ chuyển sang `depth`); bảng `storage_layouts`, `rack_templates`. Quyền `warehouse_layout:read|update`.
+- `InventoryService` nhận `pinnedLots` (rút đúng lô của các chiếc đã chọn) và `pinnedOrigins` + `trace` (trả hàng về đúng lô gốc / biết lô đích). Không truyền thì hành vi cũ.
+- Module `stock-units`: `StockUnitLedger` (takeUnits, leave, pack, unpack, restore, split, mint) gắn vào mọi luồng làm đổi số còn lại của lô: nhập NCC, nhận xưởng, tồn đầu kỳ, kiểm kê, xuất / nhận / huỷ chuyển kho, đóng gói, huỷ đơn đã đóng gói, giao vận chuyển, giao tại quầy, bán quầy, huỷ / trả đơn quầy, kiểm hàng hoàn, đánh dấu hỏng / sửa xong / huỷ hỏng.
+- API: `GET /stock-units` (lọc nơi, ô, trạng thái, phiếu, `unplaced`), `GET /stock-units/:id` và `/by-serial/:serial` (kèm `events[]`, `path[]`), `PUT /stock-units/items/:id/tracking` (bật thì sinh chiếc OPENING cho tồn hiện có), `POST /stock-units/move` (cất / đổi ô). `ship` / `receive` phiếu chuyển, `pack`, kiểm hàng hoàn, route hàng hỏng nhận thêm `serials`.
+- Module `warehouse-layouts`: mẫu kệ (`/rack-templates`), mặt bằng, sắp xếp có khoá `version`, tạo khu / kệ (tự sinh tầng + ô), dựng lại kệ, xoá mềm, độ đầy, tìm serial / SKU, hàng trong ô, placement SKU trong ô.
+- Seed demo (`seed-fashion`, `seed-c6-pack`) truyền thêm `StockUnitLedger` vào `InventoryService`.
+
+FE
+- Màn chi tiết phiên bản: khối "Từng chiếc (serial)" dưới "Đơn hàng có mặt hàng này / Lịch sử giá": bảng, lọc, timeline đường đi, bật / tắt theo dõi, in tem QR (50×30 mm / A4 3×8), đánh dấu hỏng / sửa / huỷ từng chiếc, chuyển ô.
+- Phiếu chuyển kho: ô quét serial khi xuất và nhận, danh sách chiếc (đã nhận / thất lạc / tự gán); phiếu nhập có "In nhãn chiếc mới".
+- Menu "Sơ đồ kho" (`/exchange/warehouse-layout`): sửa mặt bằng 2D (SVG, kéo / xoay / snap / báo chồng lấn), mẫu kệ, đặt kệ / khu, in nhãn ô, xem 3D (react-three-fiber, tô màu ô theo độ đầy), tìm serial / SKU làm sáng ô và bay camera tới, panel hàng trong ô.
+- Menu "Cất hàng / đổi ô" (`/exchange/putaway`): quét mã ô rồi quét chiếc, tab "Chiếc chưa cất".
+- Gói mới: `three`, `@react-three/fiber`, `@react-three/drei`, `qrcode`.
+
+**Quyết định** (đã chốt với chủ dự án)
+- Chỉ SKU bật `SERIAL` mới có chiếc. Mã chiếc `<SKU>-U<stt>` (SKU trống thì mã hàng), không đệm số, đếm tiếp qua mọi lô, không đổi khi SKU đổi.
+- Không quét serial ở bước nào thì không chặn: BE tự chọn chiếc theo FIFO và ghi `autoAssigned` (như Odoo tự giữ serial / SAP mức "automatic"). Giai đoạn sau mới có cờ bắt buộc quét theo SKU.
+- Lô vẫn là nguồn số lượng và giá vốn. Bất biến: số chiếc IN_STOCK + PACKED của một lô = `remaining_quantity` (`test/helpers/stock-unit-invariants.ts`).
+- Tắt theo dõi khi còn chiếc đang hoạt động → 409 `STOCK_UNIT_TRACKING_IN_USE`. Bật cho combo / dịch vụ → 409.
+- Đóng gói xong chiếc rời ô. Kiểm hàng hoàn đưa chiếc về IN_STOCK (hỏng thì sang lô hỏng); `RETURNED` chưa dùng.
+- Nhận chuyển kho không gửi serial: BE tự chọn đủ `receivedQuantity`, phần còn lại thành LOST.
+- Sơ đồ kho có ở cả kho và chi nhánh. Sửa trên 2D, 3D chỉ để xem. Toạ độ: node gốc theo mặt bằng (`posX/posY` góc trên-trái hình chưa xoay, `rotation` độ theo chiều kim đồng hồ quanh tâm); tầng và ô theo khung kệ. Mã ô `{kệ}-L{n}-B{nn}`, mặt sau `-S2`.
+- Sức chứa ô tính theo số chiếc; quá thì hỏi lại (`allowOverCapacity`). Placement SKU trong ô chỉ là số khai báo, không trừ khi bán.
+- Mã lỗi mới: `STOCK_UNIT_*`, `STORAGE_*`, `RACK_TEMPLATE_*` (thêm `RACK_TEMPLATE_NAME_TAKEN`). Placement không tồn tại tạm dùng `STORAGE_NODE_NOT_FOUND`; ô INACTIVE dùng `STORAGE_NODE_NOT_HOLDING`.
+
+**Đã kiểm chứng**
+- BE: `tsc` (chỉ còn lỗi có sẵn `test/stock-movement-logic.e2e-spec.ts(248)` từ `be8c895`), `pnpm run build`, `check-permissions`, `prisma migrate deploy` trên `ikiot_e2e`.
+- BE unit: 90 suite pass; 8 suite `*.excel.spec.ts` (57 test) fail y hệt trên `8d7efaa` (dev trước nhánh).
+- BE e2e (`pnpm run test:e2e --runInBand`, `ikiot_e2e`): 48/50 suite, 583/590 test pass. 7 test fail có sẵn trên `8d7efaa`: `order-edit` 2 test (luật đổi người phụ trách, `ORDER_STEP_DENIED`), `workshop-accept` 5 test (`orders_assignee_required`). Suite mới: `stock-units`, `stock-units-transfer`, `stock-units-orders`, `stock-units-returns`, `stock-units-damaged`, `stock-units-move`, `warehouse-layout`, `rack-templates` đều pass, bất biến từng chiếc rỗng sau mỗi bước.
+- FE: `tsc` sạch, `pnpm build` pass, eslint sạch trên mọi file đổi trừ 2 lỗi `set-state-in-effect` có sẵn (`transfers-provider.tsx:93`, `damaged-stock-dialog.tsx:94`).
+- Dev DB `ikiot_db` không có dòng `storage_nodes` nào nên CHECK mới không làm hỏng migration.
+
+**Chưa kiểm chứng / còn lại**
+- Chưa mở FE trên trình duyệt với BE thật: bảng từng chiếc, in tem (chưa quét QR bằng điện thoại), quét khi chuyển kho, trình sửa 2D, xem 3D (chưa thử với ~1000 ô), trang cất hàng trên điện thoại.
+- Chưa chạy migration trên dev / prod. Trước khi deploy prod nên `SELECT DISTINCT type FROM storage_nodes`.
+- Chưa có màn quét khi đóng gói, kiểm hàng hoàn, bán quầy, kiểm kê (BE đã nhận `units` / `serials`); app mobile chưa quét serial.
+- Chưa có cờ bắt buộc quét theo SKU và công cụ đổi chiếc khi tự gán sai.
+- Link từ timeline sang đơn hoàn chỉ mở danh sách `/order-returns` (trang đó chưa lọc theo mã).
+- 7 test e2e và 8 suite unit fail sẵn trên dev, chưa tìm nguyên nhân.
+
+## 2026-12-08 - Gộp "Cất hàng / đổi ô" vào màn Sơ đồ kho, chạy thử luồng từng chiếc trên trình duyệt
+
+Nhánh `feat/hungld-stock-units-warehouse-layout`. Lần này chỉ đổi FE (commit `c6f7970`, `d51bcd6`, `6a01337`), BE không đổi code.
+
+**Đã làm**
+
+FE
+- Cất hàng / đổi ô thành một chế độ của màn chi tiết sơ đồ kho (`/exchange/warehouse-layout/:locationId?type=…&mode=putaway`), nút chuyển "Sắp xếp sơ đồ" / "Cất hàng / đổi ô" ở góc phải tiêu đề, chỉ hiện khi có `stock_units:move`.
+- `putaway/_components/putaway-scanner.tsx` chuyển thành `warehouse-layout/_components/putaway-panel.tsx`; panel dùng chung nodes và độ đầy của màn sơ đồ, không tự gọi API sơ đồ nữa.
+- Chọn ô đích bằng ba cách: quét / gõ mã ô, bấm ô trên 3D, hoặc bấm kệ trên 2D rồi chọn trong lưới ô của kệ (chia theo tầng, tô màu theo độ đầy cùng thang với 3D, hiện số chiếc). Ô đích làm sáng kệ chứa nó trên sơ đồ.
+- Ở chế độ cất hàng: ẩn form kích thước mặt bằng, nút lưu và bảng mẫu kệ; khoá kéo thả để không lỡ tay xê dịch kệ.
+- `/exchange/putaway` giữ lại để link cũ không gãy: chuyển thẳng tới sơ đồ của nơi đang chọn ở thanh bên (hoặc nơi được gán), không có thì về danh sách sơ đồ.
+- Bỏ mục "Cất hàng / đổi ô" khỏi menu Giao dịch (và khỏi `nav-leaf-permissions.ts`). Người có `stock_units:move` mà thiếu `warehouse_layout:read` không mất gì: trang cũ vốn đã cần quyền đọc sơ đồ.
+- Chi tiết phiên bản: nút "Theo dõi từng chiếc" đổi thành "Bật theo dõi từng chiếc", nằm trong khung ngay dưới dòng "Phiên bản này chưa theo dõi từng chiếc…".
+
+**Đã kiểm chứng**
+- FE: `tsc` sạch, eslint sạch trên các file đổi, `verify-*-permissions` qua.
+- Chạy trên trình duyệt với BE thật (dev DB `ikiot_db`, đã `migrate deploy` đủ 55 migration ở máy local): bật theo dõi cho `IKI-TEE-TRG-M` (sinh 32 chiếc), tạo mặt bằng CN Hà Nội, mẫu kệ "Kệ áo 5x4", đặt kệ A-01 (tự sinh 20 ô), cất chiếc bằng quét và bằng tab "Chưa cất", tìm serial làm sáng kệ và "Đi tới" bay camera 3D, cất qua lưới ô ở chế độ mới (số chưa cất và độ đầy ô cập nhật ngay), `/exchange/putaway` chuyển hướng đúng, Lịch sử hành động ghi đủ thao tác stock-units / warehouse-layouts / rack-templates.
+
+**Chưa kiểm chứng / còn lại**
+- Màn gộp chưa thử trên điện thoại / màn hẹp (panel lên trên, sơ đồ xuống dưới; 3D có thể nặng trên máy yếu).
+- Danh sách sơ đồ kho chưa giữ chế độ: bấm "Mở" luôn vào chế độ sắp xếp.
+- Thấy khi chạy thử: quét serial liên tiếp nhanh ở ô quét chiếc có thể rơi mã khi lần tra trước chưa xong (gõ U1, U2, U3 liền nhau chỉ nhận U1). Chưa sửa.
+- "Đi tới" ở 3D đưa camera quá sát kệ, lăn chuột hầu như không lùi ra được. Chưa sửa.
+- Chưa demo: quét serial khi chuyển kho, in tem QR, xử lý chiếc hỏng, chiếc rời ô khi bán / đóng gói.
+- IP trong Lịch sử hành động luôn là 127.0.0.1 khi chạy local là đúng (loopback). Môi trường sau proxy phải đặt `TRUST_PROXY=1`, nếu không sẽ ghi IP của proxy; `.env` local hiện không có biến này.
+
+---
+
+## 2026-12-09 – Sơ đồ kho: sửa 3 lỗi khi sửa kệ đã đặt từ mẫu
+
+**Đã làm**
+
+BE
+- `WarehouseLayoutsService.updateNode`: đổi mã một vị trí thì đổi tiền tố mã của cả cây con trong cùng transaction (`renameDescendants`). Trước đây chỉ kệ đổi mã, tầng / ô vẫn giữ `A-03-L1-B01`…: nhãn QR in mã cũ, và đặt kệ mới với mã cũ bị 409 `STORAGE_NODE_CODE_TAKEN` dù không còn kệ nào mang mã đó. Con đã đặt mã tay (không mang tiền tố `<mã cũ>-`) thì giữ nguyên. Đổi mã một khu (AREA) cũng đổi mã các kệ bên trong nếu chúng mang tiền tố của khu.
+- E2E: thêm case "renaming a rack renames its levels and bins, freeing the old code" trong `test/warehouse-layout.e2e-spec.ts`.
+
+FE
+- `node-inspector.tsx`: form khoá theo id + mã, tên, sức chứa, rộng, sâu, cao, nên sau "Dựng lại kệ" / lưu / người khác sửa thì panel đọc lại số mới (trước đây vẫn hiện kích thước cũ cho tới khi chọn kệ khác).
+- `rack-template-dialog.tsx`: `levelHeights` là chiều cao **từng tầng** (BE cộng lại thành chiều cao kệ, 3D xếp chồng theo đó). Form trước hiểu là "độ cao từ sàn" (mặc định 0.2 / 1.7 / 3.2 / 4.7, xem trước lấy max), nên mẫu 4 tầng mặc định thành kệ cao 9,8 m. Đổi nhãn thành "Chiều cao mỗi tầng", mặc định 1,5 m mỗi tầng, "Đều nhau" chép chiều cao tầng 1 cho mọi tầng, thêm tầng thì lấy chiều cao tầng trên cùng, xem trước hiện tổng.
+
+**Đã kiểm chứng**
+- BE `tsc` sạch, eslint sạch trên file đổi. FE `tsc` không lỗi trong `src/` (lỗi còn lại nằm trong `.next/types` cũ), eslint sạch trên file đổi.
+- Trên trình duyệt (local, tenant 0981189856, CN Hà Nội): đổi A-03 → A-09 thì tầng / ô thành `A-09-…`, đặt kệ mới mã A-03 từ mẫu thành công; dựng lại kệ 3 → 2 khoang thì panel hiện Rộng 4 ngay; dialog ghi "cao 3 m" cho kệ 3 × 1 m. Dữ liệu test đã trả về như cũ (A-01, A-02, A-03 với mã con khớp).
+
+**Chưa kiểm chứng / còn lại**
+- Chưa chạy `pnpm run test:e2e` (case mới chỉ mới viết).
+- Mẫu kệ / kệ đã lưu trên DB dev / prod theo cách hiểu cũ "từ sàn" (vd. 0.2 / 1.7 / 3.2 / 4.7) sẽ vẫn mang số đó và giờ hiện đúng là kệ cao 9,8 m. Local chỉ có mẫu 1 / 1 / 1 nên không bị. Nên soát `rack_templates.level_heights` và `storage_nodes.rack_spec` trên dev trước khi deploy.
+
+---
+
+## 2026-12-09 – Sơ đồ kho: chặn chồng lấn, tràn sàn, vượt trần khi sửa
+
+**Đã làm**
+
+BE (`warehouse-layouts`)
+- `layout-space.ts` (thuần, có unit test `layout-space.spec.ts`): chồng lấn hình chữ nhật xoay (SAT), nằm trong sàn, cao không quá mặt bằng, vật bị cắt khi đổi mặt bằng, xếp lại tầng.
+- `assertSpace` chạy trong transaction của `createRack`, `createNode`, `setRackSpec`, `updateNode` (vị trí / kích thước / chiều cao) và `saveArrangement`, sau khi khoá dòng `storage_layouts` (`FOR UPDATE`). Chỉ xét vật đang đổi. AREA được bao lên vật khác.
+- `upsertLayout`: thu nhỏ / hạ trần không được cắt mất vật đang vừa (`STORAGE_LAYOUT_TOO_SMALL` kèm `nodeCodes`).
+- PATCH chiều cao một LEVEL: các tầng / ô phía trên dịch lên, chiều cao kệ và `rackSpec.levelHeights` đổi theo, không sinh lại ô (làm được khi kệ có hàng); kệ mới không được cao hơn mặt bằng.
+- PATCH kích thước kệ, vị trí / kích thước tầng, mọi thứ của ô: từ chối `STORAGE_NODE_SIZE_FROM_RACK`.
+- Mã lỗi mới: `STORAGE_NODE_OVERLAP`, `STORAGE_NODE_OUTSIDE_FLOOR`, `STORAGE_NODE_TOO_TALL`, `STORAGE_NODE_SIZE_FROM_RACK`, `STORAGE_LAYOUT_TOO_SMALL`.
+- Sửa comment `RackSpec.levelHeights` (là chiều cao từng tầng, không phải từ sàn).
+- E2E `warehouse-layout.e2e-spec.ts`: thêm case "keeps racks inside the floor, under the ceiling and off each other"; dời toạ độ các fixture cũ vì chúng đặt chồng nhau ở (0,0) và một khu ở (20,20) ngoài sàn 20 × 15.
+
+FE
+- `layout-geometry.ts`: bản FE của cùng luật; `layout-errors.ts` đọc `nodeCode` / `conflictCode` để báo "A-01 đè lên A-03".
+- Mẫu kệ (tạo / sửa) và "Đặt kệ": báo đỏ và khoá khi kệ cao hơn mặt bằng đang mở.
+- "Dựng lại kệ": báo đỏ và khoá khi kệ mới cao hơn trần hoặc đè vật khác.
+- Form mặt bằng: báo trước vật sẽ bị cắt, khoá "Cập nhật mặt bằng".
+- "Lưu sắp xếp": khoá khi vật vừa kéo đè / tràn, có dòng lý do.
+- Panel chi tiết: ô và kệ khoá kích thước; tầng chỉ sửa chiều cao (xem trước chiều cao kệ sau khi đẩy tầng); khu đổi kích thước thì kiểm đè / tràn.
+
+**Đã kiểm chứng**
+- BE `tsc`, eslint sạch; FE `tsc` (src) và eslint sạch.
+- Trình duyệt (local, 0981189856, CN Hà Nội 12 × 15 × 4 m): mẫu mới 6 m bị chặn; dựng lại A-01 thành 5 khoang báo "A-01 đè lên A-03"; tầng 2 = 2,5 m báo cao 4,5 m vượt 4 m, = 2 m (tổng 4 m) thì cho; hạ trần 2 m báo cắt A-01, A-02, A-03; dời A-03 sang X = 3 thì khoá "Lưu sắp xếp".
+- Gọi thẳng API (bỏ qua FE): 8 trường hợp sai đều bị từ chối đúng mã; PATCH tầng A-01-L2 = 1,5 m thì L3 và ô của nó lên z = 2,5, kệ cao 3,5, spec 1 / 1,5 / 1; đã trả về 1 / 1 / 1.
+
+**Chưa kiểm chứng / còn lại**
+- Chưa chạy unit test và e2e (đã viết).
+- Giao diện chưa có cách chọn một tầng, nên PATCH chiều cao tầng (đẩy tầng trên, không cần dựng lại kệ) mới chỉ dùng được qua API. Nếu muốn, thêm phần "Chiều cao tầng" vào panel của kệ.
+- Mẫu kệ không được BE kiểm theo mặt bằng nào (mẫu dùng chung); chỉ FE kiểm theo mặt bằng đang mở. Kệ vẫn bị chặn ở BE lúc đặt.
+- Bản nháp kéo chưa lưu cũng được dùng khi kiểm đổi kích thước khu ở panel; BE kiểm theo vị trí đã lưu, nên hai bên có thể lệch nếu vừa kéo vừa đổi kích thước.
+- Dữ liệu cũ đã chồng nhau / tràn sàn không bị sửa: chỉ bị tô đỏ, và chặn khi chính vật đó được đổi.
+
+## 2026-12-09 – Sơ đồ kho: đổi chiều cao tầng không cần dựng lại kệ
+
+- BE: `PUT /storage-nodes/:id/level-heights { levelHeights }` (quyền `warehouse_layout:update`) đổi chiều cao mọi tầng của một kệ trong một giao dịch. Số phần tử phải bằng số tầng hiện có (khác thì `VALIDATION_FAILED`; đổi số tầng vẫn phải dựng lại kệ). Tầng và ô được xếp chồng lại (`stackLevels` trong `layout-space.ts`), không sinh lại ô nên kệ đang có hàng vẫn đổi được; tổng vượt trần thì `STORAGE_NODE_TOO_TALL`. `PATCH` một LEVEL và route mới dùng chung `restackRack`.
+- FE: panel kệ có ô "Chiều cao từng tầng (m)" (`level-heights-editor.tsx`), tầng trên cùng hiển thị ở trên, báo đỏ và khoá nút khi vượt trần.
+- Đã thử trên trình duyệt (CN Hà Nội, trần 4 m): A-03 tầng 2 = 2,5 m bị chặn; = 1,5 m lưu được, DB cho thấy tầng 3 và ô của nó lên z = 2,5, kệ cao 3,5 m; đã trả về 1/1/1.
+- Đã thêm unit test `stackLevels` và case e2e `setLevelHeights`, **chưa chạy**.
+
+## 2026-12-09 – Sơ đồ kho: bỏ ô nhập số đo của ô (BIN)
+
+- FE: panel chi tiết của một ô không còn ba ô Rộng / Sâu / Cao (trước đó chỉ bị khoá), chỉ hiện một dòng chỉ đọc "Kích thước … m, theo tầng của kệ". Số đo của ô đi theo khoang và tầng của kệ: đổi bằng "Chiều cao từng tầng" hoặc "Dựng lại kệ".
+- BE giữ nguyên: `PATCH` một BIN có số đo vẫn bị từ chối `STORAGE_NODE_SIZE_FROM_RACK`, để gọi thẳng API cũng không sửa được.
+- Không thử trên trình duyệt (theo yêu cầu); `tsc` và eslint FE sạch.
+
+## 2026-12-09 – Sơ đồ kho: kích thước mặt bằng chuyển vào dialog
+
+- FE: bỏ hàng ô nhập Rộng / Sâu / Cao / Lưới trên thanh công cụ. Nút «Chỉnh sửa mặt bằng» nằm cạnh switch «Sắp xếp sơ đồ / Cất hàng» ở đầu trang, mở dialog có cùng form và cùng cảnh báo «cắt mất kệ»; lưu thành công thì đóng. Nút chỉ hiện với người có quyền sửa sơ đồ và khi không ở chế độ cất hàng. Nơi chưa có sơ đồ vẫn tạo mặt bằng bằng form ngay trên trang như cũ.
+- Không thử trên trình duyệt; `tsc` và eslint FE sạch.
+
+## 2026-12-09 – Sơ đồ kho: gộp nút in nhãn / lưu sắp xếp vào khung tìm kiếm
+
+- FE: bỏ khung thanh công cụ riêng. «In nhãn tất cả ô», «Bỏ thay đổi», «Lưu sắp xếp» nằm cùng khung với ô tìm serial/SKU, ngoài cùng bên phải (ẩn khi đang cất hàng, như trước). Dòng đỏ «Chưa lưu được sắp xếp…» hiện ngay dưới hàng đó.
+- Không thử trên trình duyệt; `tsc` và eslint FE sạch.
+
+## 2026-12-09 – Sơ đồ kho: bỏ dòng chữ báo kệ đè nhau khi kéo
+
+- FE: bỏ dòng đỏ «Chưa lưu được sắp xếp: … Kéo vật màu đỏ ra chỗ trống» dưới khung tìm kiếm và dòng cam «… Kéo ra chỗ trống trước khi lưu sắp xếp» trong panel kệ. Vật đè nhau vẫn tô đỏ trên sơ đồ, nút «Lưu sắp xếp» vẫn khoá và vẫn có tooltip lý do. Báo đỏ khi sửa kích thước / chiều cao trong panel giữ nguyên, vì đó là lỗi của số đang gõ.
+- Không thử trên trình duyệt; `tsc` và eslint FE sạch.
+
+## 2026-12-09 – Sơ đồ kho 2D: tooltip và thanh mức phóng
+
+- FE (`layout-editor-2d.tsx`): các nút trên mặt bằng 2D có tooltip (Radix) thay cho `title`. Phóng to / thu nhỏ chuyển thành thanh nhỏ góc dưới phải: [−] [mức %] [+]; 100% = vừa khung như lúc mở, bấm vào số thì về 100%, nút bị khoá khi chạm giới hạn phóng. Góc trên phải còn «Vừa khung» và «Xoay 90°».
+- Đã xem trên trình duyệt: bấm phóng to hai lần ra 156%, tooltip hiện đúng.
+
+## 2026-12-09 – Sơ đồ kho 2D: tay cầm xoay kệ
+
+- FE (`layout-editor-2d.tsx`): chọn đúng một kệ / khu trên sàn thì hiện tay cầm xoay (vòng tròn có icon, nối với cạnh trên của node theo góc hiện tại). Giữ và kéo quanh tâm để xoay: làm tròn 1°, gần 0/90/180/270 trong 4° thì hít vào cho thẳng, giữ Shift thì bước 15°; đang kéo thì hiện số độ trên tay cầm. Xoay đi vào bản nháp như kéo kệ, lưu bằng «Lưu sắp xếp»; BE đã nhận góc bất kỳ (`rotation Float`) và kiểm chồng lấn theo SAT nên không cần đổi BE.
+- Đã thử trên trình duyệt: kéo tay cầm của A-04 ra 57°, ô Góc xoay trong panel ra 57, chỗ đè A-03 tô đỏ; đã «Bỏ thay đổi», không lưu.
+
+## 2026-12-09 – Sơ đồ kho: bỏ ô vị trí X / Y và góc xoay trong panel chi tiết
+
+- FE (`node-inspector.tsx`): panel chi tiết kệ / khu không còn ô Vị trí X, Vị trí Y, Góc xoay và nút xoay 90°. Vị trí chỉnh bằng kéo trên sơ đồ, góc bằng tay cầm xoay hoặc phím R; `NodeInspector` bỏ prop `onMove`.
+- Không thử trên trình duyệt; `tsc` và eslint FE sạch.
+
+## 2026-12-09 – Sơ đồ kho: gộp «Sắp xếp sơ đồ» và «Cất hàng / đổi ô» thành một màn
+
+- FE (`layout-workspace.tsx`): bỏ switch hai chế độ và tham số `?mode=putaway`. Panel bên phải hiện chi tiết vị trí đang chọn (sửa, chiều cao tầng, hàng trong ô), bên dưới là mục «Cất hàng / đổi ô» (chỉ với người có quyền đổi ô): bấm kệ thì mở lưới ô của kệ, bấm ô thì ô đó thành ô đích. Không còn khoá sửa sơ đồ khi cất hàng. Đầu trang chỉ còn nút «Chỉnh sửa mặt bằng». `/exchange/putaway` vẫn chuyển về màn sơ đồ, không kèm `mode`.
+- Nhãn «Rộng (m)» của kệ trong panel đổi thành «Rộng kệ (m)» (khu sàn vẫn «Rộng»).
+- Đã xem trên trình duyệt: không chọn gì thì panel có mục cất hàng; chọn A-04 thì thấy «Rộng kệ», chi tiết kệ và lưới ô B01–B05 × 3 tầng ở mục cất hàng.
+
+## 2026-12-09 – Sơ đồ kho: nút lên đầu trang, ô tìm rộng bằng danh sách kết quả
+
+- FE: «In nhãn tất cả ô», «Bỏ thay đổi», «Lưu sắp xếp» lên đầu trang, cạnh «Chỉnh sửa mặt bằng». Bỏ khung viền quanh ô tìm. `layout-search.tsx`: ô tìm và danh sách kết quả cùng một cột nên rộng bằng nhau (hết chiều ngang), «Đi tới (n ô)» đứng cạnh ô tìm.
+- Đã xem trên trình duyệt với từ khoá «a»: ô tìm và danh sách thẳng hàng, các nút ở đầu trang.
+
+## 2026-12-09 – Sơ đồ kho: ô tìm rộng bằng cột sơ đồ
+
+- FE: khung tìm (ô tìm + «Đi tới») chỉ rộng bằng cột sơ đồ, dừng ngay trước cột chi tiết bên phải (`lg:mr-[376px]` = cột 360px + khoảng cách 16px; đổi bề rộng cột chi tiết thì đổi cả số này). Đã xem trên trình duyệt.
+
+## 2026-12-09 – Sơ đồ kho: kết quả tìm nổi đè lên sơ đồ
+
+- FE (`layout-search.tsx`): danh sách kết quả (và câu «không thấy» / lỗi) là dropdown `absolute z-30` dưới ô tìm, không đẩy sơ đồ xuống. Đóng khi bấm ra ngoài, Esc hoặc chọn một dòng; bấm lại vào ô tìm thì mở lại. Câu «Ô khớp được viền vàng…» chuyển từ trên sơ đồ vào chân dropdown. Ô khớp vẫn sáng trên sơ đồ sau khi đóng.
+- Đã xem trên trình duyệt: gõ «a» ra danh sách đè lên sơ đồ, Esc đóng, A-02 vẫn viền vàng.
+
+## 2026-12-09 – Sơ đồ kho: cuộn hết danh sách kết quả tìm không cuộn cả trang
+
+- FE (`layout-search.tsx`): danh sách kết quả thêm `overscroll-contain`, cuộn chạm đầu / cuối thì dừng ở đó thay vì cuộn tiếp cả trang. Không thử trên trình duyệt.
+
+## 2026-12-09 – Sơ đồ kho: làm lại cột chi tiết kệ / ô (chỉ FE)
+
+- Cột phải đi theo tầng bậc kệ → ô và chỉ còn một khái niệm «đang chọn». Bỏ state ô đích riêng (`targetId` / `rackId`) trong `layout-workspace.tsx`: chọn ô nào thì xem ô đó và cất vào ô đó.
+- Phần đầu (`node-inspector.tsx`) giờ chỉ để xem. Có đường dẫn về kệ cha, loại kệ, số tầng × khoang, kích thước và ô tóm tắt (số ô, chiếc/sức chứa, % đầy, số hỏng, thanh đầy). Nút «Sửa» mở `node-edit-dialog.tsx`. Menu ⋯ gồm In nhãn, Dựng lại kệ và Xoá (Xoá chỉ hiện với vật gốc).
+- Dialog «Sửa» gom mã, tên, sức chứa, kích thước (vật gốc không phải kệ), cao tầng (LEVEL) và chiều cao từng tầng của kệ, lưu bằng một nút: `PATCH` rồi `PUT level-heights`. Đã xoá `level-heights-editor.tsx`.
+- Kệ: lưới ô (`rack-bin-grid.tsx`, tách từ `putaway-panel.tsx`, thêm chú thích màu) là trung tâm; bấm một ô thì mở ô đó.
+- Ô: «Cất hàng vào ô này» (`PutawayIntoNode`) với hai tab, quét chiếc và chọn trong danh sách chưa cất, ô đích cố định là ô đang xem. Mở ô thì con trỏ tự vào ô quét.
+- Chưa chọn gì: `PutawayStart` cho quét mã ô để mở ô, và báo số chiếc chưa cất.
+- Hàng trong ô / kệ (`bin-contents-panel.tsx`) gộp theo SKU, bấm nhóm mới thấy serial. Ở ô thì chọn được cả nhóm hoặc từng chiếc để chuyển ô; ở kệ thì bấm mã ô của chiếc để mở ô đó.
+- «Hàng khai báo (≈)» đổi tên thành «Vị trí thường để (ước lượng)», thu gọn mặc định, có giải thích công dụng.
+- Đã xem trên trình duyệt (CN Hà Nội): màn chưa chọn, kệ A-04 (lưới ô, tóm tắt), mở ô A-04-L3-B01, dialog Sửa (chỉ mở rồi huỷ, không lưu), menu ⋯; console không lỗi. Chưa thử khi có hàng thật trong ô: nhóm SKU, chọn để chuyển, cất bằng quét, lưu qua dialog Sửa.
+
+## 2026-12-09 – Sơ đồ kho: sơ đồ và cột chi tiết cao hết cửa sổ (chỉ FE)
+
+- Từ `lg` trở lên, khung màn `layout-workspace.tsx` cao `100svh - --header-height - 3rem` (3rem là padding trên + dưới của khung trang). Lưới sơ đồ / cột chi tiết chiếm phần còn lại (`flex-1`, `grid-rows-1`).
+- Sơ đồ 2D (`layout-editor-2d.tsx`) và 3D (`warehouse-3d-view.tsx`) bỏ chiều cao cố định 560px ở màn lớn và giãn theo khung. Dưới `lg` vẫn cao 560px.
+- Cột chi tiết cao bằng khung, nội dung dài thì cuộn trong cột (`overflow-y-auto overscroll-contain`), cả trang không cuộn.
+- Đã xem trên trình duyệt (CN Hà Nội, cửa sổ ~1080px cao): sơ đồ và cột chi tiết chạm đáy, trang không có thanh cuộn. Chưa thử tab 3D và màn nhỏ.
+
+## 2026-12-09 – Sơ đồ kho: dòng gợi ý thao tác nằm trong khung sơ đồ (chỉ FE)
+
+- Dòng «Kéo nền để di chuyển… Đỏ là chồng lấn hoặc ra ngoài sàn» trong `layout-editor-2d.tsx` không còn nằm dưới khung nữa mà là nhãn nổi ở góc dưới trái bên trong khung (`pointer-events-none`, nền mờ, chừa chỗ cho thanh phóng to). Thanh phóng to hạ xuống `bottom-2`.
+- Đã xem trên trình duyệt (CN Hà Nội): nhãn nằm trong khung, không đè thanh phóng to.
+
+## 2026-12-09 – Sơ đồ kho: bỏ dòng số chiếc chưa cất khi chưa chọn ô (chỉ FE)
+
+- `PutawayStart` không hiện «Còn N chiếc chưa cất» / «Mọi chiếc ở nơi này đã có ô» nữa vì dễ đọc nhầm là nói về ô. Số chiếc chưa cất chỉ hiện khi đã mở một ô (tab «Chưa cất (N)»). Bỏ prop `occupancy` của `PutawayStart`. Chưa xem lại trên trình duyệt.
+
+## 2026-12-09 – Sơ đồ kho: «Rộng / Dài» thay cho «Rộng / Sâu», hai cạnh hai màu (chỉ FE)
+
+- Nhãn UI đổi «Sâu» thành «Dài» ở form mặt bằng, dialog Sửa, Thêm khu (`rack-palette.tsx`) và mẫu kệ («Dài một mặt (m)»), kèm các câu báo lỗi. Cột DB / API vẫn là `depth`.
+- Màu dùng chung `EDGE_COLORS` trong `layout-geometry.ts`: rộng (trục X) `#ec4899`, dài (trục Y trên 2D / Z trên 3D) `#14b8a6`. Ô nhập «Rộng… / Dài…» có chấm màu tương ứng (`axis-label.tsx`).
+- 2D: viền mặt bằng hai màu kèm số đo «Rộng N m» (trên) và «Dài N m» (bên trái); vật đang chọn có cạnh rộng / dài tô hai màu, thay cho viền xanh. `fitView` chừa lề theo pixel (trên / trái 32px cho số đo, dưới 52px cho dòng gợi ý và thanh phóng to).
+- 3D: viền sàn là dải mỏng hai màu, nhãn số đo vẽ bằng sprite từ canvas (không dùng `Html` của drei vì mỗi nhãn là một React root, unmount lúc đổi tab báo lỗi và có nhãn không hiện). Khung vật đang chọn tô theo trục. Chú thích 3D có thêm «Cạnh rộng / Cạnh dài».
+- Đã xem trên trình duyệt (CN Hà Nội): 2D có viền, số đo và kệ A-04 đang chọn; 3D có viền, hai nhãn và chú thích; console không lỗi sau khi tải lại.
+
+## 2026-12-09 — Sơ đồ kho: sửa kích thước chỉ cần vừa mặt bằng, lưu sắp xếp kiểm cả sàn
+
+- Sửa kích thước khu / kệ, đổi thông số kệ, đổi chiều cao tầng: chỉ chặn khi không vừa mặt bằng (cao hơn trần, hoặc rộng x dài không lọt sàn theo cả hai chiều xoay - mã mới `STORAGE_NODE_TOO_BIG`). Đè lên vật khác hay lòi ra ngoài ở chỗ đang đứng vẫn lưu được (`sizeConflict`, `assertSize`).
+- Lưu sắp xếp giờ kiểm cả sàn chứ không chỉ vật vừa kéo (`firstLayoutConflict`, `assertLayoutClear`): còn vật nào đè nhau / ra ngoài thì không lưu, người dùng phải tự kéo ra chỗ trống. Đặt kệ mới, thêm khu, đổi vị trí qua `updateNode` vẫn kiểm chặt như cũ.
+- FE: dialog «Sửa» báo đỏ và khoá Lưu khi không vừa mặt bằng; đè / lòi ra thì chỉ ghi chú «Vẫn lưu được, nhưng phải kéo … ra chỗ trống thì mới lưu được sắp xếp». Dựng lại kệ và mẫu kệ dùng `floorCheck` (thay `heightCheck`). `draftConflict` xét cả sàn.
+- Đã viết unit test (`layout-space.spec.ts`) và e2e (`warehouse-layout.e2e-spec.ts`) nhưng **chưa chạy**. Đã xem trên trình duyệt dialog Sửa của LD-01: dài 8 m hiện ghi chú, dài 30 m báo không lọt và khoá Lưu (không bấm lưu). Chưa thử lưu thật rồi kéo ra.
+
+## 2026-12-09 – Sơ đồ kho: danh sách và màn chi tiết theo nơi đang chọn ở thanh bên (chỉ FE)
+
+- `/exchange/warehouse-layout` chỉ tải danh sách mọi kho / chi nhánh (và tóm tắt sơ đồ từng nơi) khi thanh bên đang ở «Tổng». Đã chọn sẵn một kho / chi nhánh thì `router.replace` thẳng sang màn chi tiết của nơi đó, không gọi API danh sách; cố vào `/exchange/warehouse-layout` (gõ URL, bấm breadcrumb «Sơ đồ kho») cũng bị chuyển về chi tiết. Nhân viên luôn có `locationKey` là nơi được gán nên luôn vào thẳng chi tiết.
+- Màn chi tiết (`useFollowLocationSwitch` trong `layout-workspace.tsx`) đi theo khi **đổi** nơi ở thanh bên: nơi khác → sơ đồ nơi đó, «Tổng» → danh sách. Không xét giá trị lúc vào màn, để mở một nơi từ danh sách «Tổng» không bị đẩy ngược về danh sách.
+- URL chi tiết dựng bằng `layoutDetailHref` (`warehouse-layout/_components/layout-href.ts`; file riêng vì `page.tsx` của Next không được export hàm khác). `/exchange/putaway` dùng chung hàm này và bỏ nhánh dự phòng đọc `warehouseId` / `branchId` của user: tài khoản có cả hai giờ mở chi nhánh thay vì kho (thực tế nhân viên chỉ ở một nơi).
+- `tsc` (bỏ qua lỗi cũ trong `.next/types`) và eslint sạch. **Chưa xem trên trình duyệt.**

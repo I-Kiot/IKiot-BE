@@ -56,6 +56,8 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import type { Prisma } from '../../../generated/prisma/client';
 import { OrderEventType } from '../../common/constants/order-event-type';
 import { recordOrderEvent, userActor } from './order-events';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { pickUnitsToShip, sellPickedUnits } from './order-ship-units';
 
 // Xuất lại các hàm huỷ khoản từ `payment-cancel.ts`.
 export { cancelData, cancelCounterQr } from './payment-cancel';
@@ -68,6 +70,7 @@ export class OrderPickupService {
     private readonly inventory: InventoryService,
     private readonly orders: OrderService,
     private readonly invoices: InvoiceService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Nạp đơn đã đóng gói và kiểm có giao cho khách được không. */
@@ -396,16 +399,31 @@ export class OrderPickupService {
       }
 
       // Trừ hàng khoá từng dòng có điều kiện.
+      const serialItems = await this.units.serialItemIds(
+        tx,
+        tenantId,
+        fulfillment.items.map((item) => item.orderItem.productItemId),
+      );
       for (const item of fulfillment.items) {
+        const label =
+          item.orderItem.sku ?? item.orderItem.productName ?? item.orderItemId;
+        // SKU theo dõi từng chiếc: rút đúng lô của các chiếc đã chọn.
+        const shipped = serialItems.has(item.orderItem.productItemId)
+          ? await pickUnitsToShip(tx, this.units, {
+              tenantId,
+              productItemId: item.orderItem.productItemId,
+              locationId: fulfillment.locationId,
+              quantity: item.quantity,
+              orderItemId: item.orderItemId,
+              label,
+            })
+          : null;
         await this.inventory.shipLockedStock(tx, {
           tenantId,
           locationId: fulfillment.locationId,
           productItemId: item.orderItem.productItemId,
           quantity: item.quantity,
-          label:
-            item.orderItem.sku ??
-            item.orderItem.productName ??
-            item.orderItemId,
+          label,
           ledger: {
             type: InventoryTxType.SALE,
             referenceType: InventoryRefType.ORDER,
@@ -413,7 +431,15 @@ export class OrderPickupService {
             orderItemId: item.orderItemId,
             createdById: user.userId,
           },
+          pinnedLots: shipped?.pinnedLots,
         });
+        if (shipped) {
+          await sellPickedUnits(tx, this.units, shipped.picks, {
+            orderId: id,
+            orderItemId: item.orderItemId,
+            actorId: user.userId,
+          });
+        }
       }
       await tx.orderItem.updateMany({
         where: {

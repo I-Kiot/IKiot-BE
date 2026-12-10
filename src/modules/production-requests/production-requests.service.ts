@@ -68,6 +68,8 @@ import { productionStateForPairs } from './production-list.loader';
 import { orderableLinesOf } from './production-orderable';
 import { computeStockChecks } from '../orders/stock-check';
 import { ProductVariantService } from '../products/product-variant.service';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { UnitEventType } from '../../common/constants/stock-unit';
 import {
   OrderEventRefType,
   OrderEventType,
@@ -262,6 +264,7 @@ export class ProductionRequestService {
     private readonly suppliers: SupplierService,
     private readonly productionList: ProductionListService,
     private readonly variants: ProductVariantService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   async findAll(user: AuthUser, query: QueryProductionRequestDto) {
@@ -829,6 +832,11 @@ export class ProductionRequestService {
           movement.details.map((d) => [d.productionRequestItemId, d.id]),
         );
 
+        const serialItems = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          priced.map((p) => p.line.productItemId),
+        );
         for (const p of priced) {
           const lot = {
             tenantId,
@@ -847,7 +855,7 @@ export class ProductionRequestService {
           };
           if (p.good > 0) {
             // Tăng tồn; hàng làm riêng gắn với dòng đơn của nó.
-            await this.inventory.openLot(tx, {
+            const opened = await this.inventory.openLot(tx, {
               ...lot,
               locationId: request.locationId,
               quantity: p.good,
@@ -856,15 +864,43 @@ export class ProductionRequestService {
                 : null,
               ledger: { ...ledger, type: InventoryTxType.IMPORT },
             });
+            // SKU SERIAL: mỗi chiếc hàng đạt thành một record.
+            if (serialItems.has(p.line.productItemId)) {
+              await this.mintReceived(tx, {
+                tenantId,
+                productItemId: p.line.productItemId,
+                lotId: opened.lotId,
+                locationId: request.locationId,
+                quantity: p.good,
+                isSellable: true,
+                movementId: movement.id,
+                actorId: user.userId,
+                receivedAt: now,
+              });
+            }
           }
           if (p.defect > 0) {
-            await this.inventory.openLot(tx, {
+            const opened = await this.inventory.openLot(tx, {
               ...lot,
               locationId: defectLocationId,
               quantity: p.defect,
               isSellable: false,
               ledger: { ...ledger, type: InventoryTxType.DEFECT },
             });
+            // Hàng lỗi vẫn là chiếc, nằm ở lô hỏng (isSellable = false).
+            if (serialItems.has(p.line.productItemId)) {
+              await this.mintReceived(tx, {
+                tenantId,
+                productItemId: p.line.productItemId,
+                lotId: opened.lotId,
+                locationId: defectLocationId,
+                quantity: p.defect,
+                isSellable: false,
+                movementId: movement.id,
+                actorId: user.userId,
+                receivedAt: now,
+              });
+            }
           }
         }
 
@@ -1307,6 +1343,36 @@ export class ProductionRequestService {
       rule.code === ErrorCode.PRODUCTION_REQUEST_LOCKED
       ? new ConflictException(rule)
       : new BadRequestException(rule);
+  }
+
+  /** Sinh chiếc RECEIVE cho lô vừa mở khi nhận hàng xưởng. */
+  private mintReceived(
+    tx: Prisma.TransactionClient,
+    a: {
+      tenantId: string;
+      productItemId: string;
+      lotId: string;
+      locationId: string;
+      quantity: number;
+      isSellable: boolean;
+      movementId: string;
+      actorId: string;
+      receivedAt: Date;
+    },
+  ) {
+    return this.units.mint(tx, {
+      tenantId: a.tenantId,
+      productItemId: a.productItemId,
+      lotId: a.lotId,
+      locationId: a.locationId,
+      quantity: a.quantity,
+      isSellable: a.isSellable,
+      type: UnitEventType.RECEIVE,
+      ref: { type: InventoryRefType.STOCK_MOVEMENT, id: a.movementId },
+      actorId: a.actorId,
+      autoAssigned: true,
+      receivedAt: a.receivedAt,
+    });
   }
 
   private qtyExceeds(line: RequestRow['items'][number]) {

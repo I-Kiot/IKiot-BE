@@ -15,6 +15,7 @@ import { SepayOrderService } from './../src/modules/orders/sepay-order.service';
 import { ProductionListService } from './../src/modules/production-requests/production-list.service';
 import { CustomerService } from './../src/modules/customers/customers.service';
 import { InventoryService } from './../src/modules/inventories/inventories.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { NotificationService } from './../src/modules/notifications/notifications.service';
 import { PromotionService } from './../src/modules/promotions/promotions.service';
 import { RealtimeGateway } from './../src/common/realtime/realtime.gateway';
@@ -98,6 +99,7 @@ describe('Shortage alerts from order writes – OrderShortageAlerts', () => {
         OrderReadService,
         CustomerService,
         InventoryService,
+        StockUnitLedger,
         {
           provide: NotificationService,
           useValue: {

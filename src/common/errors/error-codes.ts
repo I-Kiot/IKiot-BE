@@ -541,6 +541,62 @@ export const ErrorCode = {
   STOCK_MOVEMENT_ADJUST_STALE: 'STOCK_MOVEMENT_ADJUST_STALE',
   /** Kiểm kê giảm vượt phần hàng trên kệ (phần còn lại đã đóng gói cho đơn). */
   STOCK_MOVEMENT_ADJUST_LOCKED: 'STOCK_MOVEMENT_ADJUST_LOCKED',
+
+  /** Không tìm thấy chiếc theo mã serial / id. */
+  STOCK_UNIT_NOT_FOUND: 'STOCK_UNIT_NOT_FOUND',
+  /** Chiếc thuộc SKU khác với SKU của dòng đang thao tác. */
+  STOCK_UNIT_WRONG_ITEM: 'STOCK_UNIT_WRONG_ITEM',
+  /** Chiếc không ở trạng thái / nơi phù hợp để thao tác này. */
+  STOCK_UNIT_NOT_AVAILABLE: 'STOCK_UNIT_NOT_AVAILABLE',
+  /** Một serial xuất hiện nhiều lần trong cùng yêu cầu. */
+  STOCK_UNIT_DUPLICATE_IN_REQUEST: 'STOCK_UNIT_DUPLICATE_IN_REQUEST',
+  /** Số serial gửi lên vượt số lượng của dòng. */
+  STOCK_UNIT_COUNT_EXCEEDS: 'STOCK_UNIT_COUNT_EXCEEDS',
+  /** Số serial gửi lên không khớp số lượng của dòng. */
+  STOCK_UNIT_COUNT_MISMATCH: 'STOCK_UNIT_COUNT_MISMATCH',
+  /** Trạng thái chiếc đã đổi giữa chừng (có người khác thao tác trước). */
+  STOCK_UNIT_STATE_CONFLICT: 'STOCK_UNIT_STATE_CONFLICT',
+  /** Không tắt theo dõi được: SKU còn chiếc đang hoạt động. */
+  STOCK_UNIT_TRACKING_IN_USE: 'STOCK_UNIT_TRACKING_IN_USE',
+  /** SKU loại COMBO / SERVICE không theo dõi từng chiếc được. */
+  STOCK_UNIT_TRACKING_UNSUPPORTED: 'STOCK_UNIT_TRACKING_UNSUPPORTED',
+  /** Bật theo dõi sẽ sinh quá nhiều chiếc trong một lần (trên 5000). */
+  STOCK_UNIT_OPENING_TOO_LARGE: 'STOCK_UNIT_OPENING_TOO_LARGE',
+
+  /** Không tìm thấy vị trí kho (node). */
+  STORAGE_NODE_NOT_FOUND: 'STORAGE_NODE_NOT_FOUND',
+  /** Mã vị trí đã có trong địa điểm này. */
+  STORAGE_NODE_CODE_TAKEN: 'STORAGE_NODE_CODE_TAKEN',
+  /** Vị trí còn chiếc / hàng đặt, không sửa hoặc xoá được. */
+  STORAGE_NODE_NOT_EMPTY: 'STORAGE_NODE_NOT_EMPTY',
+  /** Vị trí không phải loại chứa hàng (BIN / FLOOR_ZONE / DISPLAY_ZONE). */
+  STORAGE_NODE_NOT_HOLDING: 'STORAGE_NODE_NOT_HOLDING',
+  /** Vị trí thuộc địa điểm khác với địa điểm đang thao tác. */
+  STORAGE_NODE_WRONG_LOCATION: 'STORAGE_NODE_WRONG_LOCATION',
+  /** Vị trí đã đầy, vượt sức chứa. */
+  STORAGE_NODE_FULL: 'STORAGE_NODE_FULL',
+  /** Vị trí đè lên kệ / khu khác (body có `nodeCode`, `conflictCode`). */
+  STORAGE_NODE_OVERLAP: 'STORAGE_NODE_OVERLAP',
+  /** Vị trí ra ngoài mặt sàn (body có `nodeCode`). */
+  STORAGE_NODE_OUTSIDE_FLOOR: 'STORAGE_NODE_OUTSIDE_FLOOR',
+  /** Kệ / khu cao hơn mặt bằng (body có `nodeCode`, `height`, `maxHeight`). */
+  STORAGE_NODE_TOO_TALL: 'STORAGE_NODE_TOO_TALL',
+  /** Kệ / khu rộng hoặc dài hơn mặt bằng, xoay cách nào cũng không lọt (body có `nodeCode`, `width`, `depth`, `maxWidth`, `maxDepth`). */
+  STORAGE_NODE_TOO_BIG: 'STORAGE_NODE_TOO_BIG',
+  /** Kích thước của tầng / ô / kệ tính từ thông số kệ, không sửa tay được. */
+  STORAGE_NODE_SIZE_FROM_RACK: 'STORAGE_NODE_SIZE_FROM_RACK',
+  /** Mặt bằng mới cắt mất kệ / khu đang có (body có `nodeCodes`). */
+  STORAGE_LAYOUT_TOO_SMALL: 'STORAGE_LAYOUT_TOO_SMALL',
+  /** Sơ đồ đã được người khác sửa trước (lệch version). */
+  STORAGE_LAYOUT_STALE: 'STORAGE_LAYOUT_STALE',
+  /** Người dùng không được thao tác sơ đồ của địa điểm này. */
+  STORAGE_LAYOUT_LOCATION_DENIED: 'STORAGE_LAYOUT_LOCATION_DENIED',
+  /** Không tìm thấy mẫu kệ. */
+  RACK_TEMPLATE_NOT_FOUND: 'RACK_TEMPLATE_NOT_FOUND',
+  /** Thông số mẫu kệ không hợp lệ. */
+  RACK_TEMPLATE_INVALID: 'RACK_TEMPLATE_INVALID',
+  /** Tên mẫu kệ đã có trong shop. */
+  RACK_TEMPLATE_NAME_TAKEN: 'RACK_TEMPLATE_NAME_TAKEN',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

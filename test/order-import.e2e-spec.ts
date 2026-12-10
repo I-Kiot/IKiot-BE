@@ -6,6 +6,7 @@ import { PrismaModule } from './../src/prisma/prisma.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { OrderService } from './../src/modules/orders/orders.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { OrderPricingService } from './../src/modules/orders/order-pricing.service';
 import { ManualOrderService } from './../src/modules/orders/manual-order.service';
 import { OrderCustomizationService } from './../src/modules/orders/order-customization.service';
@@ -91,6 +92,7 @@ describe('POST /orders/import – OrderImportService', () => {
       providers: [
         InvoiceService,
         OrderService,
+        StockUnitLedger,
         OrderPricingService,
         ManualOrderService,
         OrderCustomizationService,

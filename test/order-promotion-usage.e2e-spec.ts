@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
 import { PrismaModule } from './../src/prisma/prisma.module';
@@ -104,6 +105,7 @@ describe('Promotion usage committed with the order', () => {
         OrderReadService,
         CustomerService,
         InventoryService,
+        StockUnitLedger,
         FulfillmentService,
         PromotionService,
         {

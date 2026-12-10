@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '../generated/prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { InventoryService } from '../src/modules/inventories/inventories.service';
+import { StockUnitLedger } from '../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from '../src/modules/invoices/invoices.service';
 import type { PrismaService } from '../src/prisma/prisma.service';
 import type { NotificationService } from '../src/modules/notifications/notifications.service';
@@ -20,6 +21,7 @@ const prisma = new PrismaClient({ adapter });
 const inventory = new InventoryService(
   prisma as unknown as PrismaService,
   {} as NotificationService,
+  new StockUnitLedger(prisma as unknown as PrismaService),
 );
 const invoices = new InvoiceService(prisma as unknown as PrismaService);
 

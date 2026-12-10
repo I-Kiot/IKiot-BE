@@ -65,6 +65,8 @@ import { paginate } from '../../common/utils/pagination';
 import { withNestedProfile } from '../../common/utils/user-profile';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { OrderEventType } from '../../common/constants/order-event-type';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { pickUnitsToShip, sellPickedUnits } from '../orders/order-ship-units';
 import {
   displayNamesOf,
   recordOrderEvent,
@@ -81,6 +83,7 @@ export class ShipmentService {
     private readonly prisma: PrismaService,
     private readonly inventory: InventoryService,
     private readonly notifications: NotificationService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Giao cho vận chuyển; tồn kho chưa đổi. */
@@ -554,16 +557,31 @@ export class ShipmentService {
       }
 
       // Trừ hàng khoá từng dòng có điều kiện.
+      const serialItems = await this.units.serialItemIds(
+        tx,
+        tenantId,
+        fulfillment.items.map((item) => item.orderItem.productItemId),
+      );
       for (const item of fulfillment.items) {
+        const label =
+          item.orderItem.sku ?? item.orderItem.productName ?? item.orderItemId;
+        // SKU theo dõi từng chiếc: rút đúng lô của các chiếc đã chọn.
+        const shipped = serialItems.has(item.orderItem.productItemId)
+          ? await pickUnitsToShip(tx, this.units, {
+              tenantId,
+              productItemId: item.orderItem.productItemId,
+              locationId: fulfillment.locationId,
+              quantity: item.quantity,
+              orderItemId: item.orderItemId,
+              label,
+            })
+          : null;
         await this.inventory.shipLockedStock(tx, {
           tenantId,
           locationId: fulfillment.locationId,
           productItemId: item.orderItem.productItemId,
           quantity: item.quantity,
-          label:
-            item.orderItem.sku ??
-            item.orderItem.productName ??
-            item.orderItemId,
+          label,
           ledger: {
             type: InventoryTxType.SALE,
             referenceType: InventoryRefType.ORDER,
@@ -571,7 +589,15 @@ export class ShipmentService {
             orderItemId: item.orderItemId,
             createdById: user.userId,
           },
+          pinnedLots: shipped?.pinnedLots,
         });
+        if (shipped) {
+          await sellPickedUnits(tx, this.units, shipped.picks, {
+            orderId: orderId,
+            orderItemId: item.orderItemId,
+            actorId: user.userId,
+          });
+        }
       }
       // Chỉ dòng có hàng đã trừ mới SHIPPED; dòng COMBO cha / dịch vụ không có tồn để trừ.
       await tx.orderItem.updateMany({

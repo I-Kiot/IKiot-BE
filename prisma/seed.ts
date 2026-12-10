@@ -270,6 +270,23 @@ const CATALOG: Record<
         'Đánh dấu hàng hỏng, xác nhận sửa xong và huỷ / thanh lý hàng hỏng tại nơi mình làm việc. Hàng hỏng nằm ngoài tồn bán được.',
     },
   },
+  stock_units: {
+    actions: ['read', 'manage', 'move'],
+    label: 'Từng chiếc (serial)',
+    descriptions: {
+      read: 'Xem danh sách, lịch sử và đường đi của từng chiếc hàng.',
+      manage: 'Bật / tắt theo dõi từng chiếc cho một SKU.',
+      move: 'Cất hoặc chuyển từng chiếc giữa các ô kho.',
+    },
+  },
+  warehouse_layout: {
+    actions: ['read', 'update'],
+    label: 'Sơ đồ kho',
+    descriptions: {
+      read: 'Xem sơ đồ kho, vị trí và mức lấp đầy tại nơi mình làm việc.',
+      update: 'Sửa mặt bằng, kệ, ô và vị trí hàng trên sơ đồ kho.',
+    },
+  },
   subscriptions: {
     actions: ['read', 'update', 'manage'],
     label: 'Gói dịch vụ',

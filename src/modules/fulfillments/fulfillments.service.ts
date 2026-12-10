@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -6,7 +7,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
 import type { AuthUser } from '../../common/types/auth-user.type';
-import type { OrderItem } from '../../../generated/prisma/client';
+import type { OrderItem, Prisma } from '../../../generated/prisma/client';
 import { PackOrderDto } from '../orders/dto/pack-order.dto';
 import { requireTenantId } from '../../common/utils/tenant-scope';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -27,6 +28,8 @@ import {
 } from '../orders/order-handler';
 import { OrderEventType } from '../../common/constants/order-event-type';
 import { recordOrderEvent, userActor } from '../orders/order-events';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { InventoryRefType } from '../../common/constants/inventory-ledger';
 
 /** Đóng gói đơn: tạo fulfillment, thùng, khoá hàng tại kho xuất. */
 
@@ -35,6 +38,7 @@ export class FulfillmentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly inventory: InventoryService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Kho xuất của các dòng. */
@@ -92,6 +96,51 @@ export class FulfillmentService {
         packages: { orderBy: { packedAt: 'asc' } },
       },
     });
+  }
+
+  /** SKU theo dõi từng chiếc: chọn chiếc (quét + tự chọn) rồi chuyển sang PACKED gắn với dòng đơn. */
+  private async packUnits(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    orderId: string,
+    actorId: string,
+    lines: OrderItem[],
+    locationId: string,
+    dto: PackOrderDto,
+  ) {
+    const serialItems = await this.units.serialItemIds(
+      tx,
+      tenantId,
+      lines.map((l) => l.productItemId),
+    );
+    const scanned = new Map<string, string[]>();
+    for (const u of dto.units ?? []) {
+      const line = lines.find((l) => l.id === u.orderItemId);
+      if (!line || !serialItems.has(line.productItemId)) {
+        throw new BadRequestException({
+          code: ErrorCode.BAD_REQUEST,
+          message: `Line ${u.orderItemId} is not a serial-tracked line of this order`,
+        });
+      }
+      scanned.set(line.id, [...(scanned.get(line.id) ?? []), ...u.serials]);
+    }
+    for (const line of lines) {
+      if (!serialItems.has(line.productItemId)) continue;
+      const pick = await this.units.takeUnits(tx, {
+        tenantId,
+        productItemId: line.productItemId,
+        locationId,
+        quantity: line.quantity,
+        serials: scanned.get(line.id),
+        pool: 'SHELF',
+        orderItemId: line.id,
+        label: line.sku ?? line.productName ?? line.id,
+      });
+      await this.units.pack(tx, pick, line.id, {
+        ref: { type: InventoryRefType.ORDER, id: orderId },
+        actorId,
+      });
+    }
   }
 
   /** CONFIRMED → PACKED: khoá hàng, thiếu thì chặn cả đơn. */
@@ -206,6 +255,15 @@ export class FulfillmentService {
             quantity: l.quantity,
             label: l.sku ?? l.productName ?? l.id,
           })),
+        );
+        await this.packUnits(
+          tx,
+          tenantId,
+          order.id,
+          user.userId,
+          lines,
+          locationId,
+          dto,
         );
         return {
           fulfillmentId: fulfillment.id,

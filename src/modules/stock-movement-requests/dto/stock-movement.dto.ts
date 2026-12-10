@@ -105,6 +105,20 @@ export class ReceiveMovementDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  /** Serial các chiếc nhận về (SKU theo dõi từng chiếc); không gửi thì hệ thống tự chọn. */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  serials?: string[];
+}
+
+/** Body xuất chuyển kho: serial đã quét (tuỳ chọn), thiếu thì hệ thống tự chọn theo FIFO. */
+export class ShipMovementDto {
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  serials?: string[];
 }
 
 export class QueryStockMovementDto extends PaginationQueryDto {

@@ -13,11 +13,18 @@ import { ProductionDeliveryService } from './production-deliveries.service';
 import { InventoryModule } from '../inventories/inventories.module';
 import { NotificationModule } from '../notifications/notifications.module';
 import { SupplierModule } from '../suppliers/suppliers.module';
+import { StockUnitsModule } from '../stock-units/stock-units.module';
 import { ProductModule } from '../products/products.module';
 
 @Module({
   // Phụ thuộc: kho, nhà cung cấp, thông báo.
-  imports: [InventoryModule, NotificationModule, SupplierModule, ProductModule],
+  imports: [
+    InventoryModule,
+    NotificationModule,
+    SupplierModule,
+    ProductModule,
+    StockUnitsModule,
+  ],
   controllers: [
     ProductionRequestController,
     ProductionListController,

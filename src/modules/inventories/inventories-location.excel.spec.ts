@@ -59,7 +59,7 @@ describe('Excel sheet Inventory - location records', () => {
       },
       productItem: { findFirst: jest.fn() },
     };
-    service = new InventoryService(prisma, {} as never);
+    service = new InventoryService(prisma, {} as never, {} as never);
     jest
       .spyOn(service as any, 'assertLocationsExist')
       .mockResolvedValue(undefined);

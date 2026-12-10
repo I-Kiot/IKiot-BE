@@ -8,6 +8,9 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { returnLineStock } from './order-line-units';
+import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
 import { NotificationService } from '../notifications/notifications.service';
@@ -133,6 +136,7 @@ export class OrderService {
     private readonly sepay: SepayOrderService,
     private readonly pricing: OrderPricingService,
     private readonly invoices: InvoiceService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Bán tại quầy: thu tiền và trừ kho ngay. */
@@ -260,14 +264,32 @@ export class OrderService {
       // Trừ kho và theo dõi ngưỡng tồn thấp.
       const lowStock: (Inventory | null)[] = [];
       // Chỉ dòng có hàng mới trừ kho; mỗi dòng sổ ghi dòng đơn của nó.
+      const serialIds = await this.units.serialItemIds(
+        tx,
+        tenantId,
+        created.items.map((item) => item.productItemId),
+      );
       for (const item of created.items) {
         if (!STOCKED_LINE_TYPES.includes(item.lineType)) continue;
+        // SKU SERIAL: quầy không quét, hệ thống tự chọn chiếc rồi rút đúng lô của chúng.
+        const pick = serialIds.has(item.productItemId)
+          ? await this.units.takeUnits(tx, {
+              tenantId,
+              productItemId: item.productItemId,
+              locationId: dto.branchId,
+              quantity: item.quantity,
+              pool: 'SHELF',
+              orderItemId: item.id,
+              label: item.sku ?? item.productItemId,
+            })
+          : null;
         const after = await this.inventory.deductStock(tx, {
           tenantId,
           productItemId: item.productItemId,
           locationId: dto.branchId, // id Branch cũng là id Location
           quantity: item.quantity,
           label: item.sku ?? item.productItemId,
+          pinnedLots: pick?.pinnedLots,
           ledger: {
             type: InventoryTxType.SALE,
             referenceType: InventoryRefType.ORDER,
@@ -276,6 +298,15 @@ export class OrderService {
             orderItemId: item.id,
           },
         });
+        if (pick) {
+          await this.units.leave(tx, pick, {
+            type: UnitEventType.SHIP,
+            toStatus: UnitStatus.SOLD,
+            orderItemId: item.id,
+            ref: { type: InventoryRefType.ORDER, id: created.id },
+            actorId: userId,
+          });
+        }
         lowStock.push(this.inventory.lowStockCrossing(after, -item.quantity));
       }
 
@@ -550,20 +581,31 @@ export class OrderService {
         newStatus === OrderStatus.RETURNED
       ) {
         // Trả hàng về đúng các lô đơn đã lấy.
+        const serialIds = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          order.items.map((item) => item.productItemId),
+        );
         for (const line of order.items.filter((item) =>
           STOCKED_LINE_TYPES.includes(item.lineType),
         )) {
-          await this.inventory.returnDrawn(tx, {
+          const cancelled = newStatus === OrderStatus.CANCELLED;
+          await returnLineStock(tx, this.inventory, this.units, {
             tenantId,
             productItemId: line.productItemId,
             toLocationId: order.branchId, // id Branch cũng là id Location
             quantity: Number(line.quantity),
-            drawnBy: { orderItemId: line.id },
+            orderItemId: line.id,
+            serial: serialIds.has(line.productItemId),
+            eventType: cancelled
+              ? UnitEventType.SALE_REVERSAL
+              : UnitEventType.RETURN,
+            ref: { type: InventoryRefType.ORDER, id: order.id },
+            actorId: user.userId,
             ledger: {
-              type:
-                newStatus === OrderStatus.CANCELLED
-                  ? InventoryTxType.SALE_REVERSAL
-                  : InventoryTxType.RETURN_GOOD,
+              type: cancelled
+                ? InventoryTxType.SALE_REVERSAL
+                : InventoryTxType.RETURN_GOOD,
               referenceType: InventoryRefType.ORDER,
               referenceId: order.id,
               createdById: user.userId,
@@ -697,15 +739,24 @@ export class OrderService {
     });
 
     // Trả hàng về đúng các lô đơn đã lấy.
+    const serialIds = await this.units.serialItemIds(
+      tx,
+      tenantId,
+      order.items.map((item) => item.productItemId),
+    );
     for (const line of order.items.filter((item) =>
       STOCKED_LINE_TYPES.includes(item.lineType),
     )) {
-      await this.inventory.returnDrawn(tx, {
+      await returnLineStock(tx, this.inventory, this.units, {
         tenantId,
         productItemId: line.productItemId,
         toLocationId: order.branchId, // id Branch cũng là id Location
         quantity: Number(line.quantity),
-        drawnBy: { orderItemId: line.id },
+        orderItemId: line.id,
+        serial: serialIds.has(line.productItemId),
+        eventType: UnitEventType.SALE_REVERSAL,
+        ref: { type: InventoryRefType.ORDER, id: order.id },
+        actorId: opts.cancelledById,
         ledger: {
           type: InventoryTxType.SALE_REVERSAL,
           referenceType: InventoryRefType.ORDER,
