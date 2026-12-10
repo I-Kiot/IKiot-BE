@@ -1342,3 +1342,12 @@ FE
 - Màn chi tiết (`useFollowLocationSwitch` trong `layout-workspace.tsx`) đi theo khi **đổi** nơi ở thanh bên: nơi khác → sơ đồ nơi đó, «Tổng» → danh sách. Không xét giá trị lúc vào màn, để mở một nơi từ danh sách «Tổng» không bị đẩy ngược về danh sách.
 - URL chi tiết dựng bằng `layoutDetailHref` (`warehouse-layout/_components/layout-href.ts`; file riêng vì `page.tsx` của Next không được export hàm khác). `/exchange/putaway` dùng chung hàm này và bỏ nhánh dự phòng đọc `warehouseId` / `branchId` của user: tài khoản có cả hai giờ mở chi nhánh thay vì kho (thực tế nhân viên chỉ ở một nơi).
 - `tsc` (bỏ qua lỗi cũ trong `.next/types`) và eslint sạch. **Chưa xem trên trình duyệt.**
+
+## 2026-12-10 — Sơ đồ kho: đặt kệ từ mẫu không cần vừa mặt bằng, chỉ chặn lúc lưu sắp xếp
+
+- `createRack` bỏ `assertSpace`: kệ đặt từ mẫu (hoặc thông số) được tạo kể cả khi đè vật khác, lòi ra ngoài sàn hay cao hơn trần - coi là bản nháp. Lưu sắp xếp vẫn kiểm cả sàn (`assertLayoutClear`), nên còn kệ sai chỗ thì không lưu được cho tới khi kéo ra / sửa / xoá. Thêm khu (`createNode`) và đổi vị trí qua `updateNode` vẫn kiểm chặt như cũ.
+- FE `PlaceRackDialog` (`rack-palette.tsx`): bỏ khoá nút «Đặt kệ» khi mẫu không vừa; hết chỗ trống thì đặt ở góc sàn (0, 0). Chỉ hiện ghi chú màu vàng báo trước.
+- Hạn chế: kệ cao hơn trần thì kéo đi đâu cũng không lưu được sắp xếp - phải «Sửa» (dựng lại / đổi chiều cao tầng) hoặc xoá kệ.
+- Sửa e2e `warehouse-layout.e2e-spec.ts` theo luật mới (đặt được 3 kệ sai chỗ, lưu sắp xếp bị từ chối, rồi xoá) nhưng **chưa chạy**. `tsc` + eslint sạch cả BE và FE. **Chưa xem trên trình duyệt.**
+- Bổ sung cùng ngày: thêm khu (`createNode`) cũng bỏ `assertSpace`, đặt tự do như kệ; hết chỗ trống thì FE đặt ở góc sàn. Bỏ luôn ghi chú màu vàng trong dialog «Đặt kệ». Chỉ còn `updateNode` đổi vị trí là kiểm chặt. `tsc` + eslint sạch, **chưa chạy test, chưa xem trên trình duyệt.**
+- FE: bỏ nút «Mẫu mới» trên thanh công cụ sơ đồ kho; giờ là mục cuối của dropdown chọn mẫu kệ (sau một đường kẻ), chọn thì mở dialog tạo mẫu và giữ nguyên mẫu đang chọn. `tsc` + eslint sạch, **chưa xem trên trình duyệt.**

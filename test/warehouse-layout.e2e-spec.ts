@@ -459,7 +459,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     ).resolves.toBeDefined();
   });
 
-  it('keeps racks inside the floor, under the ceiling and off each other', async () => {
+  it('places racks anywhere as a draft and refuses to save the floor until it is clear', async () => {
     // Sàn 20 x 15 x 6 m; RN-2 (2 x 1) nằm ở (12, 3).
     const spec = {
       rackType: 'SHELVING' as const,
@@ -471,25 +471,34 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
       depth: 1,
       levelHeights: [1, 1],
     };
-    const place = (posX: number, posY: number, s = spec) =>
+    const place = (posX: number, posY: number, s = spec, code = 'SP-1') =>
       service.createRack(owner, tenantId, locA, {
-        code: 'SP-1',
+        code,
         posX,
         posY,
         spec: s,
       });
-    await expect(place(12.5, 3)).rejects.toMatchObject({
-      status: 409,
-      response: { code: ErrorCode.STORAGE_NODE_OVERLAP, conflictCode: 'RN-2' },
-    });
-    await expect(place(19.5, 0)).rejects.toMatchObject({
-      response: { code: ErrorCode.STORAGE_NODE_OUTSIDE_FLOOR },
+    // Đặt kệ không xét chỗ: đè RN-2, lòi ra ngoài sàn, cao hơn trần đều tạo được...
+    const drafts = [
+      await place(12.5, 3, spec, 'DR-1'),
+      await place(19.5, 0, spec, 'DR-2'),
+      await place(12, 12, { ...spec, levelHeights: [4, 3] }, 'DR-3'),
+    ];
+    // ...nhưng sàn chưa gọn thì không lưu sắp xếp được
+    const before = await prisma.storageLayout.findFirstOrThrow({
+      where: { tenantId, locationId: locA },
+      select: { version: true },
     });
     await expect(
-      place(12, 10, { ...spec, levelHeights: [4, 3] }),
+      service.saveArrangement(owner, tenantId, locA, {
+        version: before.version,
+        nodes: [{ id: drafts[1].rack.id, posX: 0, posY: 14 }],
+      }),
     ).rejects.toMatchObject({
-      response: { code: ErrorCode.STORAGE_NODE_TOO_TALL, maxHeight: 6 },
+      response: { code: ErrorCode.STORAGE_NODE_TOO_TALL, nodeCode: 'DR-3' },
     });
+    for (const d of drafts)
+      await service.deleteNode(owner, tenantId, d.rack.id);
     const ok = await place(12, 10);
 
     // Kéo lên RN-2 thì không lưu, version giữ nguyên
