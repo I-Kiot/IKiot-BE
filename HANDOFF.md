@@ -1426,3 +1426,29 @@ Quyết định kỹ thuật phát sinh:
 - Chưa làm (tuỳ chọn): hạn mức nợ (cột `credit_limit` có, mã `CUSTOMER_CREDIT_LIMIT_EXCEEDED` đã khai báo, chưa kiểm), tuổi nợ trên báo cáo (mới có `ageDays` ở `debt-orders`), nợ đầu kỳ (`OPENING`), xoá nợ (`ADJUST`), bán nợ tại quầy POS, shipper thu một phần, nhãn "Đơn công nợ" trên app shipper, tách VAT, thẻ kho, cột thất lạc trong N-X-T, chuyển đơn thường đã giao thành công nợ.
 - Màn Khách hàng: lọc "Còn nợ" đang lọc phía trình duyệt trên 100 khách đầu tiên (BE có `hasDebt` nhưng FE chưa dùng); shop có hơn 100 khách sẽ thiếu.
 - Pháp lý: NĐ 123/2020 Điều 9 đã được NĐ 70/2025 sửa; chưa đọc toàn văn điều khoản hiện hành, cần dẫn đúng điều khoản trước khi trình bày với hội đồng.
+
+## 2026-12-11 - Báo cáo tài chính nhiều kỳ, sửa 3 lỗi hiển thị đơn công nợ
+
+### Đã làm
+- Sửa 3 lỗi thấy khi test đơn công nợ trên trình duyệt:
+  - Lịch sử đơn hiện mã thô `DEBT_CHARGED` / `DEBT_PAID`. FE `src/types/order-event.ts` thêm nhãn "Ghi công nợ khi giao" / "Thu nợ".
+  - Dialog giao hàng của shipper ghi "Đơn đã cọc đủ" cho đơn công nợ. BE `shipment-view.ts` trả thêm `order.paymentTerms`; FE `deliver-dialog.tsx` hiện câu riêng cho đơn công nợ.
+  - Nhãn "Không phải thu (đã cọc đủ)" sai với đơn công nợ. `COLLECTION_METHOD_LABELS.NONE` đổi thành "Không phải thu"; thẻ thanh toán đơn hiện "Không thu (đơn công nợ)" khi `paymentTerms = CREDIT`.
+- `GET /stats/financial-statement` (chi tiết ở CLAUDE.md, mục Dashboards & reporting). FE: tab đầu tiên "Báo cáo tài chính" ở `/reports`, chọn theo tháng / quý / năm, số kỳ, kỳ cuối; số luôn có dấu `+` / `-`, dương xanh, âm đỏ. Trên tab này thanh công cụ ẩn khoảng ngày và nút Xuất Excel (file xuất theo khoảng ngày, không theo kỳ).
+
+### Quyết định
+- Dấu do BE quyết, FE chỉ in. Vì ba sổ có quy ước dấu khác nhau (sổ nợ: tăng nợ dương; sổ quỹ: số dương kèm loại), để FE đổi dấu thì mỗi màn đọc sẽ tự hiểu một kiểu.
+- Công nợ là số âm (tiền chưa về), khách trả nợ là số dương. Theo yêu cầu "công nợ hoặc nợ cần thanh toán là −".
+- Gom theo tháng trong SQL, ghép kỳ bằng hàm thuần. Vì quý / năm phải bằng đúng tổng các tháng, và không truy vấn trong vòng lặp.
+- Nợ NCC khi xem một chi nhánh là `null` (FE hiện "—"), không phải 0. Vì sổ NCC không có nơi; 0 sẽ đọc như "chi nhánh này không nợ ai".
+- Không cho `endPeriod` sau kỳ hiện tại. Vì số dư "cuối kỳ" của kỳ tương lai chỉ là số dư hôm nay, dễ đọc nhầm.
+- Chọn một kho thì phần doanh thu trống, giống các tab khác (doanh thu gắn nơi bán).
+
+### Đã kiểm chứng
+- Unit `financial-statement.spec` 8 test pass; `tsc`, eslint các file sửa, `pnpm run build`, e2e `di-check` pass. `pnpm run test`: 97/103 suite pass, 6 suite `*.excel.spec.ts` fail là lỗi có sẵn (ghi ở mục trên), không đụng file đợt này.
+- FE `tsc` pass, eslint thư mục `reports` sạch.
+- Trình duyệt (DB local, đơn công nợ ORDA3AAD7826D): theo tháng, T12/2026 doanh thu +1.090.000, giá vốn −654.000, thu nợ +500.000, khách còn nợ −590.000; theo quý, Q4/2026 bằng tổng T11 + T12.
+
+### Chưa làm
+- Chưa có e2e cho `/stats/financial-statement` (chưa chạy được Postgres e2e trong đợt này) và chưa có file Excel cho báo cáo này.
+- Chưa test lại 3 lỗi hiển thị trên trình duyệt sau khi sửa (đã qua `tsc`, unit `shipment`).

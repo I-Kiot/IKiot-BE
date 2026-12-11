@@ -4,6 +4,8 @@ import { InventoryMovementController } from './inventory-movement.controller';
 import { InventoryMovementService } from './inventory-movement.service';
 import { DebtReportController } from './debt.controller';
 import { DebtReportService } from './debt-report.service';
+import { FinancialStatementController } from './financial-statement.controller';
+import { FinancialStatementService } from './financial-statement.service';
 import { AdminStatsController } from './admin-stats.controller';
 import { StatsService } from './stats.service';
 import { StatsReportsService } from './stats-reports.service';
@@ -17,6 +19,7 @@ import { StatsExportService } from './export/stats-export.service';
     AdminStatsController,
     InventoryMovementController,
     DebtReportController,
+    FinancialStatementController,
   ],
   providers: [
     StatsService,
@@ -25,6 +28,7 @@ import { StatsExportService } from './export/stats-export.service';
     StatsExportService,
     InventoryMovementService,
     DebtReportService,
+    FinancialStatementService,
   ],
   // Export cho công cụ báo cáo của trợ lý AI: phải trả cùng số với dashboard, không có bản tính riêng.
   exports: [StatsService],
