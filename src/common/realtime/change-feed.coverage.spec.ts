@@ -20,6 +20,7 @@ import { RackTemplatesController } from '../../modules/warehouse-layouts/rack-te
 import { WarehouseLayoutsController } from '../../modules/warehouse-layouts/warehouse-layouts.controller';
 import { StorageNodesController } from '../../modules/warehouse-layouts/storage-nodes.controller';
 import { StockUnitsController } from '../../modules/stock-units/stock-units.controller';
+import { CustomerController } from '../../modules/customers/customers.controller';
 import { EMITS_CHANGE_KEY } from './emits-change.decorator';
 
 type Controller = { name: string; prototype: object };
@@ -99,5 +100,12 @@ describe('change feed coverage', () => {
         ),
       ).toBe(true);
     }
+  });
+
+  it('the customer debt collection route carries @EmitsChange', () => {
+    const handler = (
+      CustomerController.prototype as unknown as Record<string, object>
+    ).collectDebt;
+    expect(Reflect.getMetadata(EMITS_CHANGE_KEY, handler)).toBeTruthy();
   });
 });

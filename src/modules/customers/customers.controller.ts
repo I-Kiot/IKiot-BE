@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -11,6 +13,13 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CustomerService } from './customers.service';
+import { CustomerDebtCollectionService } from './customer-debt-collection.service';
+import { CustomerChanges } from './customers.change-template';
+import { EmitsChange } from '../../common/realtime/emits-change.decorator';
+import {
+  CollectCustomerDebtDto,
+  QueryCustomerDebtEntryDto,
+} from './dto/customer-debt.dto';
 import {
   CreateCustomerDto,
   DeleteManyCustomersDto,
@@ -27,7 +36,10 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 @ApiBearerAuth('bearer')
 @Controller('customers')
 export class CustomerController {
-  constructor(private readonly service: CustomerService) {}
+  constructor(
+    private readonly service: CustomerService,
+    private readonly debt: CustomerDebtCollectionService,
+  ) {}
 
   @Permissions('customers', 'create')
   @Post()
@@ -58,6 +70,40 @@ export class CustomerController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.service.findOne(requireTenantId(user), id);
+  }
+
+  /** Thu nợ khách: thu cho một đơn hoặc theo thứ tự đơn giao sớm nhất. */
+  @Permissions('customers', 'collect_debt')
+  @EmitsChange(CustomerChanges.debtPaid)
+  @Post(':id/debt-payments')
+  @HttpCode(HttpStatus.OK)
+  collectDebt(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CollectCustomerDebtDto,
+  ) {
+    return this.debt.collect(requireTenantId(user), user, id, dto);
+  }
+
+  /** Sổ nợ của khách, mới nhất trước. */
+  @Permissions('customers', 'read')
+  @Get(':id/debt-entries')
+  debtEntries(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: QueryCustomerDebtEntryDto,
+  ) {
+    return this.debt.entries(requireTenantId(user), id, query);
+  }
+
+  /** Đơn còn nợ của khách, đơn giao sớm nhất trước. */
+  @Permissions('customers', 'read')
+  @Get(':id/debt-orders')
+  debtOrders(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.debt.debtOrders(requireTenantId(user), id);
   }
 
   @Permissions('customers', 'update')
