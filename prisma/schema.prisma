@@ -1280,6 +1280,8 @@ model Order {
   cancelReason  String?   @map("cancel_reason")
   // Lúc đơn COMPLETED, báo cáo tính theo ngày này.
   completedAt   DateTime? @map("completed_at") @db.Timestamptz(6)
+  // Lúc hàng tới tay khách; SALE ghi theo ngày này.
+  deliveredAt   DateTime? @map("delivered_at") @db.Timestamptz(6)
 
   channel         String        @default("MANUAL") // MANUAL (nhân viên nhập đơn khách đặt qua mạng; POS cũng là MANUAL) | SHOPEE
   channelId       String?       @map("channel_id")
