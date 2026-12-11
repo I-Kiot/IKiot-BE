@@ -11,6 +11,7 @@ import { businessDayRange } from '../cash-drawer-sessions/business-date';
 import { VIETNAM_TIMEZONE } from '../../common/constants/timezone';
 import { type MoneyLike } from '../../common/utils/money';
 import { derivePaymentStatus, paymentRowsOf } from '../orders/payment-status';
+import { PaymentTerms } from '../../common/constants/customer-debt';
 
 // Dạng `Shipment` trả về.
 
@@ -31,6 +32,7 @@ export const SHIPMENT_SUMMARY_INCLUDE = {
       status: true,
       grandTotal: true,
       depositAmount: true,
+      paymentTerms: true,
       payments: { select: { kind: true, status: true, amount: true } },
       customer: { select: { name: true } },
     },
@@ -100,6 +102,15 @@ export function amountStillDueOf(order: OrderMoney): number {
   return orderPaymentOf(order).due;
 }
 
+/** Số shipper phải thu khi giao: đơn công nợ (CREDIT) là 0, còn lại là số còn phải thu. */
+export function collectionDueOf(
+  order: OrderMoney & { paymentTerms?: string },
+): number {
+  return order.paymentTerms === PaymentTerms.CREDIT
+    ? 0
+    : amountStillDueOf(order);
+}
+
 /** Tình trạng thanh toán của đơn. */
 function orderPaymentOf(order: OrderMoney) {
   return derivePaymentStatus(
@@ -125,7 +136,7 @@ export function toSummary(row: ShipmentSummaryRow) {
       code: order.code,
       status: order.status,
       customerName: order.customer.name,
-      amountDue: amountStillDueOf(order),
+      amountDue: collectionDueOf(order),
     },
     driver: driver ? withNestedProfile(driver) : null,
   };

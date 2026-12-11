@@ -5,10 +5,17 @@ import { InventoryModule } from '../inventories/inventories.module';
 import { OrderModule } from '../orders/orders.module';
 import { StockUnitsModule } from '../stock-units/stock-units.module';
 import { InvoiceModule } from '../invoices/invoices.module';
+import { CustomerModule } from '../customers/customers.module';
 
 @Module({
   // InventoryModule cho `returnDrawn`; OrderModule cho phạm vi chi nhánh mà mọi đọc phía đơn dùng chung.
-  imports: [InventoryModule, OrderModule, InvoiceModule, StockUnitsModule],
+  imports: [
+    InventoryModule,
+    OrderModule,
+    InvoiceModule,
+    StockUnitsModule,
+    CustomerModule,
+  ],
   controllers: [OrderReturnController],
   providers: [OrderReturnService],
   exports: [OrderReturnService],

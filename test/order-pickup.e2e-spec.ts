@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
 import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
@@ -171,6 +172,7 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         InventoryService,
         StockUnitLedger,
         FulfillmentService,

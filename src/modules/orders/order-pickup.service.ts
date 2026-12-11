@@ -8,6 +8,8 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
 import { InvoiceService } from '../invoices/invoices.service';
+import { CustomerDebtService } from '../customers/customer-debt.service';
+import { PaymentTerms } from '../../common/constants/customer-debt';
 import { OrderService } from './orders.service';
 import { assertOrderStepAccess, OrderStepPermission } from './order-handler';
 import { PickupCollectDto } from './dto/pickup-collect.dto';
@@ -71,6 +73,7 @@ export class OrderPickupService {
     private readonly orders: OrderService,
     private readonly invoices: InvoiceService,
     private readonly units: StockUnitLedger,
+    private readonly customerDebt: CustomerDebtService,
   ) {}
 
   /** Nạp đơn đã đóng gói và kiểm có giao cho khách được không. */
@@ -85,6 +88,7 @@ export class OrderPickupService {
         assigneeId: true,
         branchId: true,
         grandTotal: true,
+        paymentTerms: true,
         updatedAt: true,
         note: true,
         payments: {
@@ -352,8 +356,10 @@ export class OrderPickupService {
         message: 'The order has no packed fulfillment to hand over',
       });
     }
+    // Đơn công nợ giao được dù còn tiền: phần còn lại thành nợ của khách.
+    const onCredit = order.paymentTerms === PaymentTerms.CREDIT;
     const amountDue = pickupAmountDue(order.grandTotal, order.payments);
-    if (amountDue > 0) {
+    if (amountDue > 0 && !onCredit) {
       throw new ConflictException({
         code: ErrorCode.ORDER_PICKUP_BALANCE_DUE,
         message: `${amountDue} is still due; collect it before handing the goods over`,
@@ -366,14 +372,24 @@ export class OrderPickupService {
       await this.lockPickupOrder(tx, tenantId, id);
       const fresh = await tx.payment.findMany({
         where: { orderId: id, tenantId },
-        select: { kind: true, status: true, amount: true },
+        select: {
+          id: true,
+          kind: true,
+          method: true,
+          status: true,
+          amount: true,
+        },
       });
       const dueNow = pickupAmountDue(order.grandTotal, fresh);
-      if (dueNow > 0) {
+      if (dueNow > 0 && !onCredit) {
         throw new ConflictException({
           code: ErrorCode.ORDER_PICKUP_BALANCE_DUE,
           message: `${dueNow} is still due; collect it before handing the goods over`,
         });
+      }
+      // Đơn công nợ: huỷ mã QR đang mở để tiền không vào đơn sau khi giao (chỉ thu nợ mới được).
+      if (onCredit) {
+        await cancelCounterQr(tx, openCounterQr(fresh), user.userId, now);
       }
       const claimed = await tx.order.updateMany({
         where: {
@@ -479,6 +495,11 @@ export class OrderPickupService {
         source: SalesJournalSource.PICKUP_HAND_OVER,
       });
       await this.invoices.issueForOrder(tx, id, user.userId);
+      // Đơn công nợ: phần chưa thu thành nợ của khách (no-op với đơn thường).
+      await this.customerDebt.charge(tx, {
+        orderId: id,
+        actor: userActor(user),
+      });
     });
 
     return { order: await this.orders.findOne(user, tenantId, id) };

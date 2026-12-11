@@ -12,6 +12,11 @@ import {
   SalesJournalEntryType,
   SalesJournalSource,
 } from '../../common/constants/sales-journal';
+import {
+  CustomerDebtService,
+  refundableFor,
+} from '../customers/customer-debt.service';
+import { PaymentTerms } from '../../common/constants/customer-debt';
 import { recordRefund, refundSuggestionOf } from '../orders/order-refund';
 import { derivePaymentStatus, paymentRowsOf } from '../orders/payment-status';
 import { netLineValues } from '../orders/sales-math';
@@ -174,6 +179,7 @@ export class OrderReturnService {
     private readonly orders: OrderService,
     private readonly invoices: InvoiceService,
     private readonly units: StockUnitLedger,
+    private readonly customerDebt: CustomerDebtService,
   ) {}
 
   async findAll(user: AuthUser, tenantId: string, query: QueryOrderReturnDto) {
@@ -234,6 +240,8 @@ export class OrderReturnService {
         shippingFee: true,
         discountType: true,
         discountValue: true,
+        paymentTerms: true,
+        debtOutstanding: true,
         payments: { select: { kind: true, status: true, amount: true } },
         items: {
           select: {
@@ -260,12 +268,29 @@ export class OrderReturnService {
         line.quantity,
       );
     }
+    // Đơn công nợ: trả hàng giảm nợ trước, chỉ phần khách trả dư mới hoàn.
+    let debtOffset = 0;
+    let refundable: number | null = null;
+    if (order.paymentTerms === PaymentTerms.CREDIT) {
+      const netRevenue = await this.customerDebt.netRevenueOf(
+        this.prisma,
+        row.order.id,
+      );
+      debtOffset = Math.min(goodsValue, toDong(order.debtOutstanding));
+      refundable = refundableFor({
+        paymentTerms: order.paymentTerms,
+        net: derived.net,
+        netRevenue: netRevenue - goodsValue,
+      });
+    }
     return refundSuggestionOf({
       held: derived.net,
       goodsValue,
       shippingFee: toDong(order.shippingFee),
       received: derived.received,
       refunded: derived.refunded,
+      debtOffset,
+      refundable,
     });
   }
 
@@ -660,7 +685,13 @@ export class OrderReturnService {
       // Khoá đơn trước khi kiểm hàng.
       await lockOrder(tx, tenantId, orderReturn.order.id);
       const held = await this.heldMoney(tx, orderReturn.order.id);
-      if (held > 0 && !dto.refund && !options.refundOptional) {
+      const credit = await tx.order.findUniqueOrThrow({
+        where: { id: orderReturn.order.id },
+        select: { paymentTerms: true },
+      });
+      const onCredit = credit.paymentTerms === PaymentTerms.CREDIT;
+      // Đơn công nợ: bắt nêu số hoàn sau khi trả hàng đã trừ nợ (phần trả dư), không theo tiền đang giữ.
+      if (held > 0 && !dto.refund && !options.refundOptional && !onCredit) {
         throw new BadRequestException({
           code: ErrorCode.ORDER_RETURN_REFUND_REQUIRED,
           message: `The order holds ${held}; say how much is refunded (refund.amount, 0 keeps it)`,
@@ -783,6 +814,65 @@ export class OrderReturnService {
         },
       });
       await within?.(tx);
+      // Hoá đơn đã xuất thì hàng hoàn là điều chỉnh theo giá trị (hoá đơn PENDING sẽ tự trừ khi xuất).
+      await this.invoices.adjustForReturn(
+        tx,
+        orderReturn.order.id,
+        `Hoàn hàng ${orderReturn.code}`,
+        user.userId,
+        orderReturn.items.map((line) => ({
+          orderItemId: line.orderItemId,
+          quantity: line.quantity,
+        })),
+      );
+
+      // Ghi sổ doanh thu cho hàng trả (trước khi hoàn tiền: đơn công nợ tính phần trả dư theo doanh thu ròng mới).
+      const hasSale = await tx.salesJournalEntry.findFirst({
+        where: {
+          orderId: orderReturn.order.id,
+          entryType: SalesJournalEntryType.SALE,
+        },
+        select: { id: true },
+      });
+      if (hasSale) {
+        const returned = await postReturn(tx, {
+          orderId: orderReturn.order.id,
+          orderReturnId: id,
+          returning: orderReturn.items.map((line) => ({
+            orderItemId: line.orderItemId,
+            quantity: line.quantity,
+          })),
+          ledgerRef: {
+            referenceType: InventoryRefType.ORDER_RETURN,
+            referenceId: id,
+          },
+          actor: { id: user.userId },
+          now,
+          source: SalesJournalSource.RETURN_INSPECTION,
+        });
+        // Đơn công nợ: trả hàng giảm nợ trước (no-op với đơn thường).
+        if (returned) {
+          await this.customerDebt.recordReturn(tx, {
+            orderId: orderReturn.order.id,
+            orderReturnId: id,
+            returnTotal: returned.total,
+            actor: userActor(user),
+          });
+        }
+        if (onCredit && !dto.refund && !options.refundOptional) {
+          const refundable = await this.customerDebt.refundableOf(
+            tx,
+            orderReturn.order.id,
+          );
+          if ((refundable ?? 0) > 0) {
+            throw new BadRequestException({
+              code: ErrorCode.ORDER_RETURN_REFUND_REQUIRED,
+              message: `The customer overpaid ${refundable}; say how much is refunded (refund.amount, 0 keeps it)`,
+              held: refundable,
+            });
+          }
+        }
+      }
       if (dto.refund && dto.refund.amount > 0) {
         await recordRefund(tx, {
           order: {
@@ -802,43 +892,7 @@ export class OrderReturnService {
           metadata: returnRef(orderReturn),
         });
       }
-      // Hoá đơn đã xuất thì hàng hoàn là điều chỉnh theo giá trị (hoá đơn PENDING sẽ tự trừ khi xuất).
-      await this.invoices.adjustForReturn(
-        tx,
-        orderReturn.order.id,
-        `Hoàn hàng ${orderReturn.code}`,
-        user.userId,
-        orderReturn.items.map((line) => ({
-          orderItemId: line.orderItemId,
-          quantity: line.quantity,
-        })),
-      );
-
-      // Ghi sổ doanh thu cho hàng trả.
-      const hasSale = await tx.salesJournalEntry.findFirst({
-        where: {
-          orderId: orderReturn.order.id,
-          entryType: SalesJournalEntryType.SALE,
-        },
-        select: { id: true },
-      });
-      if (hasSale) {
-        await postReturn(tx, {
-          orderId: orderReturn.order.id,
-          orderReturnId: id,
-          returning: orderReturn.items.map((line) => ({
-            orderItemId: line.orderItemId,
-            quantity: line.quantity,
-          })),
-          ledgerRef: {
-            referenceType: InventoryRefType.ORDER_RETURN,
-            referenceId: id,
-          },
-          actor: { id: user.userId },
-          now,
-          source: SalesJournalSource.RETURN_INSPECTION,
-        });
-      } else if (settled?.to === OrderStatus.RETURNED && dto.refund) {
+      if (!hasSale && settled?.to === OrderStatus.RETURNED && dto.refund) {
         // Chỉ ghi khi người kiểm đã nêu số hoàn.
         await postOtherIncome(tx, {
           orderId: orderReturn.order.id,

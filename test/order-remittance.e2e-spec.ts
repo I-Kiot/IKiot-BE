@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
 import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
@@ -132,6 +133,7 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         OrderService,
         OrderPricingService,
         ManualOrderService,

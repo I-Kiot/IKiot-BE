@@ -223,7 +223,7 @@ export async function postReturn(
     now: Date;
     source: SalesJournalSource;
   },
-): Promise<{ id: string } | null> {
+): Promise<{ id: string; total: number } | null> {
   const sale = await tx.salesJournalEntry.findFirst({
     where: {
       orderId: input.orderId,
@@ -246,7 +246,7 @@ export async function postReturn(
   });
   if (amounts.lines.length === 0) return null;
 
-  return tx.salesJournalEntry.create({
+  const entry = await tx.salesJournalEntry.create({
     data: {
       ...snapshotOf(order),
       orderReturnId: input.orderReturnId,
@@ -260,8 +260,10 @@ export async function postReturn(
       actorId: input.actor.id,
       lines: linesOf(amounts),
     },
-    select: { id: true },
+    select: { id: true, totalAmount: true },
   });
+  // `total` âm: giá trị bút toán RETURN, để trừ nợ đơn công nợ.
+  return { id: entry.id, total: toDong(entry.totalAmount) };
 }
 
 /** Đơn quầy trả cả đơn: mọi dòng trả hết số còn lại. */
