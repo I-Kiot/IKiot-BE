@@ -676,4 +676,86 @@ describe('POST /orders – ManualOrderService.create', () => {
         .status,
     ).toBe(OrderStatus.CONFIRMED);
   });
+
+  describe('selling on credit', () => {
+    const staffHere = (permissions: string[]) =>
+      ({
+        ...owner,
+        userId: staffId,
+        systemRole: SystemRole.STAFF,
+        branchId,
+        permissions: new Set(permissions),
+      }) as unknown as AuthUser;
+
+    it('stores CREDIT with its due date for the owner, and reads it back with a zero debt block', async () => {
+      const order = await create(
+        base({ paymentTerms: 'CREDIT', debtDueDate: '2027-01-31' }),
+      );
+      expect(order).toMatchObject({
+        paymentTerms: 'CREDIT',
+        debtDueDate: '2027-01-31',
+        debt: { amount: 0, paid: 0, returned: 0, outstanding: 0 },
+      });
+    });
+
+    it('defaults to NORMAL with no debt block and drops a due date', async () => {
+      const order = await create(base({ debtDueDate: '2027-01-31' }));
+      expect(order).toMatchObject({
+        paymentTerms: 'NORMAL',
+        debtDueDate: null,
+        debt: null,
+      });
+    });
+
+    it('lets staff with orders:sell_on_credit sell on credit, and refuses staff without it', async () => {
+      const ok = await create(
+        base({ paymentTerms: 'CREDIT' }),
+        staffHere(['orders:sell_on_credit']),
+      );
+      expect(ok.paymentTerms).toBe('CREDIT');
+      const before = await orderCount();
+      await expect(
+        create(base({ paymentTerms: 'CREDIT' }), staffHere([])),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.ORDER_CREDIT_DENIED },
+      });
+      expect(await orderCount()).toBe(before);
+    });
+
+    it('refuses the walk-in customer, picked or implied, and a bad due date', async () => {
+      const walkIn = await prisma.customer.create({
+        data: {
+          tenantId,
+          name: 'Khách vãng lai',
+          customerCode: 'KH_VANGLAI',
+        },
+      });
+      for (const over of [
+        { customerId: walkIn.id },
+        { customerId: undefined },
+      ]) {
+        await expect(
+          create(base({ paymentTerms: 'CREDIT', ...over })),
+        ).rejects.toMatchObject({
+          status: 400,
+          response: { code: ErrorCode.ORDER_CREDIT_CUSTOMER_REQUIRED },
+        });
+      }
+      await expect(
+        create(base({ paymentTerms: 'CREDIT', debtDueDate: '2027-02-31' })),
+      ).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('accepts a typed-in customer on credit', async () => {
+      const order = await create(
+        base({
+          paymentTerms: 'CREDIT',
+          customerId: undefined,
+          customer: { name: 'Anh Nợ', phone: '0987000111' },
+        }),
+      );
+      expect(order.paymentTerms).toBe('CREDIT');
+    });
+  });
 });

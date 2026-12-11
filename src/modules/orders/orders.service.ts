@@ -1,3 +1,4 @@
+import { debtViewOf } from './order-read.mapper';
 import { postingOf } from '../../common/utils/tenant-scope';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -1288,10 +1289,23 @@ export class OrderService {
       discountValue,
       items,
       payments,
+      debtDueDate,
+      debtAmount,
+      debtPaid,
+      debtReturned,
+      debtOutstanding,
       ...rest
     } = order;
     return {
       ...rest,
+      ...debtViewOf({
+        paymentTerms: rest.paymentTerms,
+        debtDueDate,
+        debtAmount,
+        debtPaid,
+        debtReturned,
+        debtOutstanding,
+      }),
       payments: payments.map((payment) => ({
         ...payment,
         amount: Number(payment.amount),

@@ -10,6 +10,7 @@ import {
   PaymentMethod,
   PaymentRecordStatus,
 } from '../../common/constants/payment-method';
+import { PaymentTerms } from '../../common/constants/customer-debt';
 import { sumDong, toDong } from '../../common/utils/money';
 import { personName } from '../../common/utils/user-profile';
 import { derivePaymentStatus, paymentRowsOf } from './payment-status';
@@ -65,6 +66,29 @@ export function toUserRef(user: UserRow | null): UserRef | null {
 }
 
 /** `grandTotal − deposit`: số shipper thu khi giao. Tính lúc đọc, không lưu (contract §6). */
+/** Hạn trả nợ (`YYYY-MM-DD`) và khối số nợ của đơn công nợ; đơn thường có `debt: null`. */
+export function debtViewOf(order: {
+  paymentTerms: string;
+  debtDueDate: Date | null;
+  debtAmount: Decimalish;
+  debtPaid: Decimalish;
+  debtReturned: Decimalish;
+  debtOutstanding: Decimalish;
+}) {
+  return {
+    debtDueDate: dateOnly(order.debtDueDate),
+    debt:
+      order.paymentTerms === PaymentTerms.CREDIT
+        ? {
+            amount: num(order.debtAmount),
+            paid: num(order.debtPaid),
+            returned: num(order.debtReturned),
+            outstanding: num(order.debtOutstanding),
+          }
+        : null,
+  };
+}
+
 export function amountDueOf(
   grandTotal: Decimalish,
   depositAmount: Decimalish | null,
@@ -223,6 +247,11 @@ function toOrderBase(row: OrderListRow) {
     customerPay,
     change,
     requestedDeliveryDate,
+    debtDueDate,
+    debtAmount,
+    debtPaid,
+    debtReturned,
+    debtOutstanding,
     channelPayload: _channelPayload,
     ...rest
   } = row;
@@ -250,6 +279,14 @@ function toOrderBase(row: OrderListRow) {
     amountDue,
     collection: collectionOf(row, amountDue),
     requestedDeliveryDate: dateOnly(requestedDeliveryDate),
+    ...debtViewOf({
+      paymentTerms: row.paymentTerms,
+      debtDueDate,
+      debtAmount,
+      debtPaid,
+      debtReturned,
+      debtOutstanding,
+    }),
     // Khách tới lấy đã quá ngày hẹn mà chưa tới: cờ để nhân viên liên hệ khách.
     pickupOverdue: isPickupOverdue(
       { ...rest, requestedDeliveryDate },
