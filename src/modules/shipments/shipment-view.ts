@@ -137,6 +137,8 @@ export function toSummary(row: ShipmentSummaryRow) {
       status: order.status,
       customerName: order.customer.name,
       amountDue: collectionDueOf(order),
+      // Đơn công nợ: shipper không thu (`amountDue` = 0) vì phần chưa trả thành công nợ, không phải vì đã cọc đủ.
+      paymentTerms: order.paymentTerms,
     },
     driver: driver ? withNestedProfile(driver) : null,
   };
