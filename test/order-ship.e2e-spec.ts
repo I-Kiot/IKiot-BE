@@ -1289,6 +1289,16 @@ describe('Shipments – POST /shipments, PATCH /shipments/:id/driver, POST /orde
       const order = await orderOf(orderId);
       expect(order.status).toBe(OrderStatus.RECEIVED);
       expect(order.paymentStatus).toBe(OrderPaymentStatus.PAID);
+      // Hàng tới tay khách: ghi deliveredAt, SALE và hoá đơn ngay lúc giao.
+      expect(order.deliveredAt).not.toBeNull();
+      expect(
+        await prisma.salesJournalEntry.count({
+          where: { orderId, entryType: 'SALE' },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.invoice.count({ where: { orderId, status: 'ISSUED' } }),
+      ).toBe(1);
 
       const [cash] = await paymentsOf(orderId);
       expect(cash).toMatchObject({

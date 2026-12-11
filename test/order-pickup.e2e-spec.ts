@@ -443,7 +443,10 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
         response: { code: ErrorCode.ORDER_COLLECTION_AMOUNT_MISMATCH },
       });
       await pickups.handOver(owner, tenantId, id, {});
-      expect((await orderOf(id)).status).toBe(OrderStatus.COMPLETED);
+      const handed = await orderOf(id);
+      expect(handed.status).toBe(OrderStatus.COMPLETED);
+      // Khách nhận tại quầy: ghi deliveredAt cùng lúc chốt đơn.
+      expect(handed.deliveredAt).not.toBeNull();
     });
 
     it('cannot be handed over twice', async () => {

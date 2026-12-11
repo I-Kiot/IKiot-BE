@@ -13,6 +13,8 @@ import { OrderCustomizationService } from './../src/modules/orders/order-customi
 import { OrderShortageAlerts } from './../src/modules/orders/order-shortage-alerts';
 import { ProductionListService } from './../src/modules/production-requests/production-list.service';
 import { OrderReadService } from './../src/modules/orders/order-read.service';
+import { OrderEditService } from './../src/modules/orders/order-edit.service';
+import { OrderCancelService } from './../src/modules/orders/order-cancel.service';
 import { OrderRemittanceService } from './../src/modules/orders/order-remittance.service';
 import { SepayOrderService } from './../src/modules/orders/sepay-order.service';
 import { CustomerService } from './../src/modules/customers/customers.service';
@@ -47,6 +49,8 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
   let prisma: PrismaService;
   let manual: ManualOrderService;
   let remittances: OrderRemittanceService;
+  let edits: OrderEditService;
+  let cancels: OrderCancelService;
   let fulfillments: FulfillmentService;
   let shipments: ShipmentService;
   let delivery: ShipmentDeliveryService;
@@ -136,6 +140,8 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
         ProductionListService,
         OrderReadService,
         OrderRemittanceService,
+        OrderEditService,
+        OrderCancelService,
         CustomerService,
         InventoryService,
         StockUnitLedger,
@@ -159,6 +165,8 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
     prisma = moduleRef.get(PrismaService);
     manual = moduleRef.get(ManualOrderService);
     remittances = moduleRef.get(OrderRemittanceService);
+    edits = moduleRef.get(OrderEditService);
+    cancels = moduleRef.get(OrderCancelService);
     fulfillments = moduleRef.get(FulfillmentService);
     shipments = moduleRef.get(ShipmentService);
     delivery = moduleRef.get(ShipmentDeliveryService);
@@ -300,12 +308,17 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
     const before = await orderOf(orderId);
     expect(before.status).toBe(OrderStatus.RECEIVED);
     expect(before.payments[0].remittanceStatus).toBe(RemittanceStatus.PENDING);
-    // Đã giao nhưng chủ chưa nhận tiền: hóa đơn vẫn đang chờ.
+    // Đã giao nhưng chủ chưa nhận tiền: SALE và hóa đơn đã ghi lúc giao.
+    expect(before.deliveredAt).not.toBeNull();
+    const saleAtDelivery = await prisma.salesJournalEntry.findMany({
+      where: { orderId, entryType: 'SALE' },
+    });
+    expect(saleAtDelivery).toHaveLength(1);
     const pending = await prisma.invoice.findFirstOrThrow({
       where: { orderId },
     });
-    expect(pending.status).toBe('PENDING');
-    expect(pending.invoiceNumber).toBeNull();
+    expect(pending.status).toBe('ISSUED');
+    expect(pending.invoiceNumber).toMatch(/^HD\d{6}$/);
 
     // Tiền còn ở tay shipper thì chưa vào sổ thu chi.
     const balanceFlow = { orderId, payment: { kind: 'BALANCE' } };
@@ -337,7 +350,11 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
     expect(cash.note ?? '').not.toContain('Đã đếm đủ');
     expect(detail).toMatchObject({ id: orderId });
 
-    // COMPLETED là lúc hóa đơn được phát hành: có số, các dòng đơn được chốt vào hóa đơn.
+    // Hóa đơn đã phát hành lúc giao; confirm không thêm bút toán hay hóa đơn.
+    expect(await prisma.salesJournalEntry.count({ where: { orderId } })).toBe(
+      1,
+    );
+    expect(await prisma.invoice.count({ where: { orderId } })).toBe(1);
     const issued = await prisma.invoice.findFirstOrThrow({
       where: { orderId },
       include: { lines: true },
@@ -348,6 +365,73 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
     // Hóa đơn là cho cả đơn bán (7M thu khi giao + 3M cọc), không chỉ khoản thanh toán cuối.
     expect(Number(issued.total)).toBe(10_000_000);
     expect(issued.lines).toHaveLength(1);
+  });
+
+  it('books the SALE and invoice on the VN delivery day, not on the day the owner confirms', async () => {
+    const { orderId, shipmentId } = await shippingOrder();
+    // 23:30 ngày 10/03/2026 giờ VN = 16:30 UTC; chỉ giả lập Date, mọi timer giữ nguyên.
+    jest.useFakeTimers({
+      now: new Date('2026-03-10T16:30:00Z'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      await delivery.deliver(owner, tenantId, shipmentId, {
+        proofPhotoUrls: proof,
+        paymentMethod: DeliveryCollectionMethod.CASH,
+        collectedAmount: 7_000_000,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+    await confirm(orderId, 7_000_000);
+
+    const sales = await prisma.salesJournalEntry.findMany({
+      where: { orderId, entryType: 'SALE' },
+    });
+    expect(sales).toHaveLength(1);
+    expect(sales[0].businessDate.toISOString().slice(0, 10)).toBe('2026-03-10');
+    const invoice = await prisma.invoice.findFirstOrThrow({
+      where: { orderId },
+    });
+    expect(invoice.status).toBe('ISSUED');
+    expect(invoice.issuedAt?.toISOString()).toBe('2026-03-10T16:30:00.000Z');
+    // confirm không thêm bút toán doanh thu nào.
+    expect(await prisma.salesJournalEntry.count({ where: { orderId } })).toBe(
+      1,
+    );
+  });
+
+  it('locks edit and cancel once the goods are delivered', async () => {
+    const orderId = await deliveredOrder(DeliveryCollectionMethod.CASH);
+    expect((await orderOf(orderId)).status).toBe(OrderStatus.RECEIVED);
+    expect(
+      await codeOf(edits.update(owner, tenantId, orderId, { note: 'x' })),
+    ).toBe(ErrorCode.ORDER_NOT_EDITABLE);
+    expect(await codeOf(cancels.cancel(owner, tenantId, orderId, {}))).toBe(
+      ErrorCode.ORDER_CANCEL_NOT_ALLOWED,
+    );
+    await confirm(orderId, 7_000_000);
+    expect(
+      await codeOf(edits.update(owner, tenantId, orderId, { note: 'x' })),
+    ).toBe(ErrorCode.ORDER_NOT_EDITABLE);
+    expect(await codeOf(cancels.cancel(owner, tenantId, orderId, {}))).toBe(
+      ErrorCode.ORDER_CANCEL_NOT_ALLOWED,
+    );
   });
 
   it('refuses a hand-over that is not the full amount, and changes nothing', async () => {

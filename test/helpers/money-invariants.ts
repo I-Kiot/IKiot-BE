@@ -166,6 +166,36 @@ export async function moneyViolations(
       out.push(
         `journal entry ${row.id} lines do not add up to its goods / cogs`,
       );
+    // VĐ1-a: đơn có delivered_at có đúng một SALE.
+    const deliveredNoSale = await prisma.$queryRaw<{ code: string }[]>`
+      SELECT o.code FROM orders o
+      WHERE o.tenant_id = ${tenantId} AND o.delivered_at IS NOT NULL
+        AND (SELECT count(*) FROM sales_journal_entries e
+             WHERE e.order_id = o.id AND e.entry_type = 'SALE') <> 1`;
+    for (const row of deliveredNoSale)
+      out.push(`order ${row.code} has delivered_at without exactly one SALE`);
+    // VĐ1-b: đơn có SALE có đúng một hoá đơn bán ISSUED, tổng = SALE total.
+    const saleNoInvoice = await prisma.$queryRaw<{ code: string }[]>`
+      SELECT o.code FROM orders o
+      JOIN sales_journal_entries s ON s.order_id = o.id AND s.entry_type = 'SALE'
+      WHERE o.tenant_id = ${tenantId}
+        AND (SELECT count(*) FROM invoices i
+             WHERE i.order_id = o.id AND i.type = 'SALE' AND i.status = 'ISSUED'
+               AND i.total = s.total_amount) <> 1`;
+    for (const row of saleNoInvoice)
+      out.push(
+        `order ${row.code} has a SALE without one ISSUED sale invoice of the same total`,
+      );
+    // VĐ1-c: ngày ghi SALE = ngày giờ VN của delivered_at.
+    const wrongDate = await prisma.$queryRaw<{ code: string }[]>`
+      SELECT o.code FROM orders o
+      JOIN sales_journal_entries s ON s.order_id = o.id AND s.entry_type = 'SALE'
+      WHERE o.tenant_id = ${tenantId} AND o.delivered_at IS NOT NULL
+        AND s.business_date <> (o.delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
+    for (const row of wrongDate)
+      out.push(
+        `order ${row.code} SALE business_date differs from delivered_at`,
+      );
     const badInvoice = await prisma.$queryRaw<{ id: string }[]>`
       SELECT i.id FROM invoices i
       WHERE i.tenant_id = ${tenantId} AND i.status = 'ISSUED'

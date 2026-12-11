@@ -329,6 +329,8 @@ async function settleInTransaction(
       where: { id: orderId, tenantId, status: fresh.status },
       data: {
         ...completedData(now),
+        // Đơn quầy trả bằng QR: hàng tới tay khách lúc tiền về.
+        ...(scope === 'POS' ? { deliveredAt: now } : {}),
         // Lưu mã giao dịch trên đơn quầy.
         ...(scope === 'POS'
           ? { sepayTransactionId: transfer.sepayTransactionId }

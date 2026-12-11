@@ -384,6 +384,8 @@ export class OrderPickupService {
         },
         data: {
           ...completedData(now),
+          // Khách nhận hàng tại quầy.
+          deliveredAt: now,
           shippedById: user.userId,
           shippedAt: now,
           ...(dto.receiverName || dto.note

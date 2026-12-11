@@ -333,8 +333,8 @@ export class ShipmentDeliveryService {
       // Trạng thái thanh toán suy ra sau khi ghi khoản tiền mặt.
       const orderData =
         nextOrderStatus === OrderStatus.COMPLETED
-          ? completedData(now)
-          : { status: nextOrderStatus };
+          ? { ...completedData(now), deliveredAt: now }
+          : { status: nextOrderStatus, deliveredAt: now };
       const orderClaimed = await tx.order.updateMany({
         where: {
           id: shipment.order.id,
@@ -376,16 +376,14 @@ export class ShipmentDeliveryService {
           amount: method === DeliveryCollectionMethod.NONE ? 0 : amountDue,
         },
       });
-      // Đã cọc đủ thì COMPLETED ngay ở đây: ghi SALE (hàng đã rời kho lúc xuất) và xuất hoá đơn luôn.
-      if (nextOrderStatus === OrderStatus.COMPLETED) {
-        await postSale(tx, {
-          orderId: shipment.order.id,
-          actor: { id: user.userId },
-          now,
-          source: SalesJournalSource.DELIVERY,
-        });
-        await this.invoices.issueForOrder(tx, shipment.order.id, user.userId);
-      }
+      // Hàng tới tay khách (RECEIVED hay COMPLETED): ghi SALE ngày giao và xuất hoá đơn luôn.
+      await postSale(tx, {
+        orderId: shipment.order.id,
+        actor: { id: user.userId },
+        now,
+        source: SalesJournalSource.DELIVERY,
+      });
+      await this.invoices.issueForOrder(tx, shipment.order.id, user.userId);
 
       if (method === DeliveryCollectionMethod.CASH) {
         await tx.payment.create({
