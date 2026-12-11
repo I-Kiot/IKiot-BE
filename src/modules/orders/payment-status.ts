@@ -15,7 +15,7 @@ export interface PaymentRow {
 }
 
 export interface PaymentTotals {
-  /** Σ khoản PAID loại FULL, DEPOSIT, BALANCE: tiền khách đã trả. */
+  /** Σ khoản PAID loại FULL, DEPOSIT, BALANCE, DEBT: tiền khách đã trả. */
   received: number;
   /** Σ khoản PAID loại REFUND: tiền đã hoàn. */
   refunded: number;
@@ -38,6 +38,7 @@ const RECEIVED_KINDS: readonly string[] = [
   PaymentKind.FULL,
   PaymentKind.DEPOSIT,
   PaymentKind.BALANCE,
+  PaymentKind.DEBT,
 ];
 
 /** Tổng tiền đã thu / hoàn / ra / giữ. Khoản chưa PAID (QR đang chờ, đã huỷ, hết hạn) chưa phải tiền. */

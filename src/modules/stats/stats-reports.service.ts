@@ -458,7 +458,7 @@ export class StatsReportsService {
         }[]
       >`
         SELECT o.id AS "orderId", o.code AS "code", o.grand_total AS "grandTotal",
-               (SUM(CASE WHEN p.kind IN (${PaymentKind.FULL}, ${PaymentKind.DEPOSIT}, ${PaymentKind.BALANCE})
+               (SUM(CASE WHEN p.kind IN (${PaymentKind.FULL}, ${PaymentKind.DEPOSIT}, ${PaymentKind.BALANCE}, ${PaymentKind.DEBT})
                          THEN p.amount ELSE -p.amount END) - o.grand_total) AS "overpaidBy"
         FROM orders o
         JOIN payments p ON p.order_id = o.id AND p.status = 'PAID'
@@ -466,7 +466,7 @@ export class StatsReportsService {
           AND o.status <> ${OrderStatus.CANCELLED}
           ${orderBranch}
         GROUP BY o.id, o.code, o.grand_total
-        HAVING SUM(CASE WHEN p.kind IN (${PaymentKind.FULL}, ${PaymentKind.DEPOSIT}, ${PaymentKind.BALANCE})
+        HAVING SUM(CASE WHEN p.kind IN (${PaymentKind.FULL}, ${PaymentKind.DEPOSIT}, ${PaymentKind.BALANCE}, ${PaymentKind.DEBT})
                         THEN p.amount ELSE -p.amount END) > o.grand_total
         ORDER BY 4 DESC
         LIMIT ${UNRECONCILED_LIST_LIMIT}

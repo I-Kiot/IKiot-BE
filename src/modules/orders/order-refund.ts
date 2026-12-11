@@ -96,6 +96,7 @@ const REFUNDABLE_KINDS: readonly string[] = [
   PaymentKind.DEPOSIT,
   PaymentKind.BALANCE,
   PaymentKind.FULL,
+  PaymentKind.DEBT,
 ];
 
 /** Số hoàn khi huỷ do người huỷ chọn, từ 0 tới toàn bộ số đang giữ. */
