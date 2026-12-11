@@ -90,6 +90,7 @@ model Tenant {
   platformSepayTransactions PlatformSepayTransaction[]
   salesJournalEntries       SalesJournalEntry[]
   supplierDebtEntries       SupplierDebtEntry[]
+  customerDebtEntries       CustomerDebtEntry[]
   bankingChanges            TenantBankingChange[]
   productItemPriceChanges   ProductItemPriceChange[]
 
@@ -202,6 +203,7 @@ model User {
   orderEvents                   OrderEvent[]                @relation("OrderEventActor")
   salesJournalActed             SalesJournalEntry[]         @relation("SalesJournalActor")
   supplierDebtEntries           SupplierDebtEntry[]         @relation("SupplierDebtActor")
+  customerDebtEntries           CustomerDebtEntry[]         @relation("CustomerDebtActor")
   bankingChangesMade            TenantBankingChange[]       @relation("TenantBankingActor")
   priceChangesMade              ProductItemPriceChange[]    @relation("PriceChangeActor")
   stockUnitEvents               StockUnitEvent[]            @relation("StockUnitEventActor")
@@ -460,13 +462,14 @@ model Branch {
   locationId String   @unique @map("location_id")
   location   Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
 
-  holidays           Holiday[]
-  orders             Order[]
-  promotions         PromotionBranch[]
-  promotionLogs      PromotionLog[]
-  cashDrawerSessions CashDrawerSession[]
-  salesChannels      SalesChannel[]
-  salesJournal       SalesJournalEntry[]
+  holidays            Holiday[]
+  orders              Order[]
+  promotions          PromotionBranch[]
+  promotionLogs       PromotionLog[]
+  cashDrawerSessions  CashDrawerSession[]
+  salesChannels       SalesChannel[]
+  salesJournal        SalesJournalEntry[]
+  customerDebtEntries CustomerDebtEntry[]
 
   @@map("branches")
 }
@@ -548,18 +551,22 @@ model Supplier {
 
 /// Khách mua hàng của shop. Xoá là xoá mềm (isDeleted) vì đơn hàng còn trỏ tới.
 model Customer {
-  id           String    @id @default(uuid())
-  tenantId     String    @map("tenant_id")
-  tenant       Tenant    @relation(fields: [tenantId], references: [id])
-  customerCode String?   @map("customer_code") // mã khách, tự sinh KH000001 nếu bỏ trống
-  name         String
-  phone        String?
-  email        String?
-  gender       String? // MALE | FEMALE | OTHER
-  address      String?
-  region       String? // khu vực
-  dob          DateTime? @db.Timestamptz(6)
-  isDeleted    Boolean   @default(false) @map("is_deleted")
+  id              String    @id @default(uuid())
+  tenantId        String    @map("tenant_id")
+  tenant          Tenant    @relation(fields: [tenantId], references: [id])
+  customerCode    String?   @map("customer_code") // mã khách, tự sinh KH000001 nếu bỏ trống
+  name            String
+  phone           String?
+  email           String?
+  gender          String? // MALE | FEMALE | OTHER
+  address         String?
+  region          String? // khu vực
+  dob             DateTime? @db.Timestamptz(6)
+  isDeleted       Boolean   @default(false) @map("is_deleted")
+  // Tổng còn nợ = Σ debt_outstanding của các đơn CREDIT (CHECK >= 0).
+  outstandingDebt Decimal   @default(0) @map("outstanding_debt") @db.Decimal(14, 2)
+  // Hạn mức nợ, tuỳ chọn; <= 0 là không giới hạn.
+  creditLimit     Decimal   @default(0) @map("credit_limit") @db.Decimal(14, 2)
 
   // Khách đồng ý nhận tin quảng cáo qua từng kênh
   marketingConsentEmail     Boolean @default(false) @map("marketing_consent_email")
@@ -572,6 +579,7 @@ model Customer {
   orders        Order[]
   promotionLogs PromotionLog[]
   voucherCodes  VoucherCode[]
+  debtEntries   CustomerDebtEntry[]
 
   @@unique([tenantId, customerCode])
   @@index([tenantId, phone])
@@ -1283,6 +1291,19 @@ model Order {
   // Lúc hàng tới tay khách; SALE ghi theo ngày này.
   deliveredAt   DateTime? @map("delivered_at") @db.Timestamptz(6)
 
+  // Điều khoản thanh toán: NORMAL | CREDIT (bán nợ, CHECK orders_payment_terms_check).
+  paymentTerms    String    @default("NORMAL") @map("payment_terms")
+  // Hạn trả nợ, tuỳ chọn.
+  debtDueDate     DateTime? @map("debt_due_date") @db.Date
+  // Nợ phát sinh lúc giao = hoá đơn - đã thu lúc đó.
+  debtAmount      Decimal   @default(0) @map("debt_amount") @db.Decimal(14, 2)
+  // Đã thu nợ sau khi giao.
+  debtPaid        Decimal   @default(0) @map("debt_paid") @db.Decimal(14, 2)
+  // Nợ giảm do trả hàng.
+  debtReturned    Decimal   @default(0) @map("debt_returned") @db.Decimal(14, 2)
+  // Còn nợ = debtAmount - debtPaid - debtReturned (CHECK).
+  debtOutstanding Decimal   @default(0) @map("debt_outstanding") @db.Decimal(14, 2)
+
   channel         String        @default("MANUAL") // MANUAL (nhân viên nhập đơn khách đặt qua mạng; POS cũng là MANUAL) | SHOPEE
   channelId       String?       @map("channel_id")
   salesChannel    SalesChannel? @relation(fields: [channelId], references: [id])
@@ -1338,6 +1359,7 @@ model Order {
   events            OrderEvent[]
   sepayTransactions SepayTransaction[]
   salesJournal      SalesJournalEntry[]
+  debtEntries       CustomerDebtEntry[]
 
   @@unique([tenantId, code])
   @@unique([channelId, channelOrderRef])
@@ -1620,6 +1642,7 @@ model OrderReturn {
 
   items          OrderReturnItem[]
   journalEntries SalesJournalEntry[]
+  debtEntries    CustomerDebtEntry[]
 
   @@unique([tenantId, code])
   @@index([tenantId, orderId])
@@ -1835,6 +1858,7 @@ model CashFlow {
   sepayLedgerId       String?            @map("sepay_ledger_id")
   sepayLedger         SepayTransaction?  @relation(fields: [sepayLedgerId], references: [id], onDelete: SetNull)
   supplierDebtEntry   SupplierDebtEntry?
+  customerDebtEntry   CustomerDebtEntry?
   /// Phiên két đã ghi dòng này khi mở / chốt (chuyển quỹ, thừa / thiếu két). Đối soát két bỏ qua các dòng này.
   cashDrawerSessionId String?            @map("cash_drawer_session_id")
   cashDrawerSession   CashDrawerSession? @relation(fields: [cashDrawerSessionId], references: [id], onDelete: Restrict)
@@ -1900,7 +1924,8 @@ model Payment {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  cashFlow CashFlow?
+  cashFlow          CashFlow?
+  customerDebtEntry CustomerDebtEntry?
 
   @@index([tenantId, orderId])
   @@index([tenantId, status, createdAt])
@@ -2412,6 +2437,40 @@ model SupplierDebtEntry {
 
   @@index([tenantId, supplierId, createdAt])
   @@map("supplier_debt_entries")
+}
+
+/// Sổ công nợ khách chỉ ghi thêm; Σ amount = customers.outstanding_debt.
+model CustomerDebtEntry {
+  id            String       @id @default(uuid())
+  tenantId      String       @map("tenant_id")
+  tenant        Tenant       @relation(fields: [tenantId], references: [id])
+  customerId    String       @map("customer_id")
+  customer      Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// Null ở dòng OPENING / ADJUST không gắn đơn.
+  orderId       String?      @map("order_id")
+  order         Order?       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderReturnId String?      @map("order_return_id")
+  orderReturn   OrderReturn? @relation(fields: [orderReturnId], references: [id], onDelete: SetNull)
+  branchId      String?      @map("branch_id")
+  branch        Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  entryType     String       @map("entry_type") // CHARGE | PAYMENT | RETURN | OPENING | ADJUST
+  /// Có dấu: CHARGE / OPENING dương, PAYMENT / RETURN âm, ADJUST khác 0.
+  amount        Decimal      @db.Decimal(14, 2)
+  balanceAfter  Decimal      @map("balance_after") @db.Decimal(14, 2)
+  paymentId     String?      @unique @map("payment_id")
+  payment       Payment?     @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  cashFlowId    String?      @unique @map("cash_flow_id")
+  cashFlow      CashFlow?    @relation(fields: [cashFlowId], references: [id], onDelete: SetNull)
+  referenceCode String?      @map("reference_code")
+  note          String?
+  createdById   String?      @map("created_by")
+  createdBy     User?        @relation("CustomerDebtActor", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt     DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+
+  @@index([tenantId, customerId, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([orderId])
+  @@map("customer_debt_entries")
 }
 
 /// Lịch sử đổi thông tin nhận tiền, chỉ ghi thêm.

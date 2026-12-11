@@ -213,6 +213,20 @@ export const ErrorCode = {
   CUSTOMER_CODE_TAKEN: 'CUSTOMER_CODE_TAKEN',
   CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
   CUSTOMER_PHONE_TAKEN: 'CUSTOMER_PHONE_TAKEN',
+  /** Không có quyền bán nợ (`orders:sell_on_credit`). */
+  ORDER_CREDIT_DENIED: 'ORDER_CREDIT_DENIED',
+  /** Đơn công nợ phải có khách thật, không phải khách vãng lai. */
+  ORDER_CREDIT_CUSTOMER_REQUIRED: 'ORDER_CREDIT_CUSTOMER_REQUIRED',
+  /** Đã giao hoặc đã có phát sinh nợ nên không đổi điều khoản thanh toán được. */
+  ORDER_PAYMENT_TERMS_LOCKED: 'ORDER_PAYMENT_TERMS_LOCKED',
+  /** Thu nợ vượt số còn nợ (body có `max`). */
+  CUSTOMER_DEBT_PAYMENT_EXCEEDS_DEBT: 'CUSTOMER_DEBT_PAYMENT_EXCEEDS_DEBT',
+  /** Đơn được chọn để thu nợ không còn nợ. */
+  CUSTOMER_DEBT_ORDER_NOT_OWED: 'CUSTOMER_DEBT_ORDER_NOT_OWED',
+  /** Khách còn nợ nên không xoá được. */
+  CUSTOMER_HAS_DEBT: 'CUSTOMER_HAS_DEBT',
+  /** Đơn làm nợ vượt hạn mức nợ của khách. */
+  CUSTOMER_CREDIT_LIMIT_EXCEEDED: 'CUSTOMER_CREDIT_LIMIT_EXCEEDED',
   ORDER_BRANCH_DENIED: 'ORDER_BRANCH_DENIED',
   ORDER_CUSTOMER_PAY_TOO_LOW: 'ORDER_CUSTOMER_PAY_TOO_LOW',
   ORDER_DISCOUNT_CONFLICT: 'ORDER_DISCOUNT_CONFLICT',

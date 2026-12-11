@@ -37,6 +37,8 @@ describe('Permission catalog – pairs added after the first seed', () => {
     ['stock_units', 'move'],
     ['warehouse_layout', 'read'],
     ['warehouse_layout', 'update'],
+    ['orders', 'sell_on_credit'],
+    ['customers', 'collect_debt'],
   ])('lets a role hold %s:%s', async (resource, action) => {
     const role = await prisma.role.create({
       data: { tenantId, name: `role-${resource}-${action}` },
