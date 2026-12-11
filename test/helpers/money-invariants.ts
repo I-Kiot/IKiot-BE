@@ -13,6 +13,7 @@ export interface InvariantOptions {
     | 'SEPAY_LEDGER'
     | 'SALES_JOURNAL'
     | 'SUPPLIER_DEBT'
+    | 'CUSTOMER_DEBT'
   )[];
 }
 
@@ -229,6 +230,77 @@ export async function moneyViolations(
       out.push(
         `debt payment ${row.id} has no matching SUPPLIER_PAYMENT cash flow`,
       );
+  }
+
+  // 9b. Công nợ khách (VĐ2): trường trên đơn / khách khớp nhau và khớp sổ phát sinh.
+  if (!skip.has('CUSTOMER_DEBT')) {
+    // VĐ2-a: đơn thường không có nợ, không có dòng sổ.
+    const normalDebt = await prisma.$queryRaw<{ code: string }[]>`
+      SELECT o.code FROM orders o
+      WHERE o.tenant_id = ${tenantId} AND o.payment_terms = 'NORMAL'
+        AND (o.debt_amount <> 0 OR o.debt_paid <> 0 OR o.debt_returned <> 0 OR o.debt_outstanding <> 0
+             OR EXISTS (SELECT 1 FROM customer_debt_entries e WHERE e.order_id = o.id))`;
+    for (const row of normalDebt)
+      out.push(`NORMAL order ${row.code} has debt fields or debt ledger rows`);
+    // VĐ2-b: đơn CREDIT đã giao: nợ còn = max(0, doanh thu ròng - tiền thực nhận) = Σ sổ; các trường khớp từng loại dòng.
+    const creditDrift = await prisma.$queryRaw<{ code: string }[]>`
+      SELECT o.code FROM orders o
+      WHERE o.tenant_id = ${tenantId} AND o.payment_terms = 'CREDIT' AND o.delivered_at IS NOT NULL
+        AND (o.debt_outstanding <> GREATEST(0,
+               COALESCE((SELECT sum(j.total_amount) FROM sales_journal_entries j
+                         WHERE j.order_id = o.id AND j.entry_type IN ('SALE', 'RETURN')), 0)
+               - COALESCE((SELECT sum(CASE WHEN p.kind IN ('FULL', 'DEPOSIT', 'BALANCE', 'DEBT') THEN p.amount
+                                           WHEN p.kind IN ('REFUND', 'CHANGE') THEN -p.amount ELSE 0 END)
+                           FROM payments p WHERE p.order_id = o.id AND p.status = 'PAID'), 0))
+          OR o.debt_outstanding <> COALESCE((SELECT sum(e.amount) FROM customer_debt_entries e WHERE e.order_id = o.id), 0)
+          OR o.debt_amount <> COALESCE((SELECT sum(e.amount) FROM customer_debt_entries e
+                                        WHERE e.order_id = o.id AND e.entry_type = 'CHARGE'), 0)
+          OR o.debt_paid <> -COALESCE((SELECT sum(e.amount) FROM customer_debt_entries e
+                                       WHERE e.order_id = o.id AND e.entry_type = 'PAYMENT'), 0)
+          OR o.debt_returned <> -COALESCE((SELECT sum(e.amount) FROM customer_debt_entries e
+                                           WHERE e.order_id = o.id AND e.entry_type = 'RETURN'), 0))`;
+    for (const row of creditDrift)
+      out.push(
+        `CREDIT order ${row.code} debt differs from revenue - received or its ledger`,
+      );
+    // VĐ2-c: nợ khách = Σ nợ các đơn = Σ sổ; balance_after là tổng luỹ kế.
+    const customerDrift = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT c.id FROM customers c
+      WHERE c.tenant_id = ${tenantId}
+        AND (c.outstanding_debt <> COALESCE((SELECT sum(o.debt_outstanding) FROM orders o WHERE o.customer_id = c.id), 0)
+          OR c.outstanding_debt <> COALESCE((SELECT sum(e.amount) FROM customer_debt_entries e WHERE e.customer_id = c.id), 0))`;
+    for (const row of customerDrift)
+      out.push(
+        `customer ${row.id} outstanding_debt differs from its orders or ledger`,
+      );
+    const badCustomerBalance = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT e.id FROM customer_debt_entries e
+      WHERE e.tenant_id = ${tenantId}
+        AND e.balance_after <> (SELECT sum(p.amount) FROM customer_debt_entries p
+                                WHERE p.customer_id = e.customer_id
+                                  AND (p.created_at, p.id) <= (e.created_at, e.id))`;
+    for (const row of badCustomerBalance)
+      out.push(
+        `customer debt entry ${row.id} balance_after is not the running total`,
+      );
+    // VĐ2-d: mỗi dòng PAYMENT có khoản DEBT PAID cùng số tiền và dòng thu chi ORDER_PAYMENT.
+    const badCustomerPayment = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT e.id FROM customer_debt_entries e
+      LEFT JOIN payments p ON p.id = e.payment_id
+      LEFT JOIN cash_flows c ON c.id = e.cash_flow_id
+      WHERE e.tenant_id = ${tenantId} AND e.entry_type = 'PAYMENT'
+        AND (p.id IS NULL OR p.kind <> 'DEBT' OR p.status <> 'PAID' OR p.amount <> -e.amount
+             OR c.id IS NULL OR c.category <> 'ORDER_PAYMENT' OR c.payment_id <> p.id OR c.amount <> p.amount)`;
+    for (const row of badCustomerPayment)
+      out.push(
+        `customer debt payment ${row.id} has no matching DEBT payment and ORDER_PAYMENT cash flow`,
+      );
+    const debtWithoutEntry = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT p.id FROM payments p
+      WHERE p.tenant_id = ${tenantId} AND p.kind = 'DEBT' AND p.status = 'PAID'
+        AND NOT EXISTS (SELECT 1 FROM customer_debt_entries e WHERE e.payment_id = p.id)`;
+    for (const row of debtWithoutEntry)
+      out.push(`DEBT payment ${row.id} has no customer debt ledger entry`);
   }
 
   // 11. Người làm / lúc làm do đúng bước sở hữu chúng ghi.
