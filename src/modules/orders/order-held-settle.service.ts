@@ -125,7 +125,12 @@ export class OrderHeldSettleService {
         orderId,
         status: PaymentRecordStatus.PAID,
         kind: {
-          in: [PaymentKind.DEPOSIT, PaymentKind.BALANCE, PaymentKind.FULL],
+          in: [
+            PaymentKind.DEPOSIT,
+            PaymentKind.BALANCE,
+            PaymentKind.FULL,
+            PaymentKind.DEBT,
+          ],
         },
       },
       orderBy: { createdAt: 'desc' },

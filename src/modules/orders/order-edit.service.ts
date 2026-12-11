@@ -61,6 +61,8 @@ import {
   userActor,
 } from './order-events';
 import { USER_REF_SELECT } from './order-read';
+import { PaymentTerms } from '../../common/constants/customer-debt';
+import { assertCanSellOnCredit, debtDueDateFor } from './order-payment-terms';
 
 /** Các trường được so trước/sau trong nhật ký sửa đơn. */
 const EDIT_FIELDS = [
@@ -77,6 +79,8 @@ const EDIT_FIELDS = [
   'discountValue',
   'depositAmount',
   'grandTotal',
+  'paymentTerms',
+  'debtDueDate',
 ] as const;
 type EditField = (typeof EDIT_FIELDS)[number];
 
@@ -135,7 +139,9 @@ export function assertEditAllowedByPayments(
   const settled = payments.some(
     (p) =>
       p.status === PaymentRecordStatus.PAID &&
-      (p.kind === PaymentKind.FULL || p.kind === PaymentKind.BALANCE),
+      (p.kind === PaymentKind.FULL ||
+        p.kind === PaymentKind.BALANCE ||
+        p.kind === PaymentKind.DEBT),
   );
   // Đơn chỉ có cọc thì do luật cọc xử lý.
   if (!settled) return;
@@ -193,7 +199,10 @@ export class OrderEditService {
     id: string,
     dto: UpdateOrderDto,
   ) {
-    const order = await this.loadEditable(user, tenantId, id);
+    const order = await this.loadEditable(user, tenantId, id, {
+      termsChange:
+        dto.paymentTerms !== undefined || dto.debtDueDate !== undefined,
+    });
     if (dto.items && order.status !== OrderStatus.CONFIRMED) {
       throw new ConflictException({
         code: ErrorCode.ORDER_NOT_EDITABLE,
@@ -220,6 +229,40 @@ export class OrderEditService {
       );
     if (dto.customerId)
       await this.orders.assertCustomerExists(tenantId, dto.customerId);
+    const nextTerms = dto.paymentTerms ?? order.paymentTerms;
+    const debtDueDate = debtDueDateFor(
+      nextTerms,
+      dto.debtDueDate !== undefined
+        ? dto.debtDueDate
+        : order.debtDueDate?.toISOString().slice(0, 10),
+    );
+    const termsChanged =
+      nextTerms !== order.paymentTerms ||
+      (nextTerms === PaymentTerms.CREDIT &&
+        dto.debtDueDate !== undefined &&
+        debtDueDate?.getTime() !== order.debtDueDate?.getTime());
+    // Đơn công nợ: kiểm lại quyền và khách khi mới đổi sang CREDIT hoặc đổi khách của đơn CREDIT.
+    if (
+      nextTerms === PaymentTerms.CREDIT &&
+      (nextTerms !== order.paymentTerms ||
+        dto.customerId !== undefined ||
+        dto.customer !== undefined)
+    ) {
+      const picked = dto.customerId
+        ? await this.prisma.customer.findFirst({
+            where: { id: dto.customerId, tenantId },
+            select: { customerCode: true },
+          })
+        : null;
+      assertCanSellOnCredit(
+        user,
+        dto.customerId
+          ? picked
+          : dto.customer
+            ? { customerCode: null }
+            : order.customer,
+      );
+    }
 
     const topLines = order.items.filter((line) => !line.parentItemId);
     const byId = new Map(topLines.map((line) => [line.id, line]));
@@ -384,6 +427,7 @@ export class OrderEditService {
         },
         data: {
           ...(customerId ? { customerId } : {}),
+          ...(termsChanged ? { paymentTerms: nextTerms, debtDueDate } : {}),
           // Cột bắt buộc bỏ qua null; cột ghi chú tự do coi null là "xóa".
           ...sent(dto, ['assigneeId', 'fulfillmentType', 'priority'], false),
           ...sent(
@@ -440,6 +484,7 @@ export class OrderEditService {
           customerId,
           shippingFee,
           grandTotal,
+          terms: termsChanged ? { paymentTerms: nextTerms, debtDueDate } : null,
         }),
       );
       // Rời luồng khách tới lấy thì mã QR tại quầy không còn hiệu lực: giao tận nơi sẽ thu qua shipper.
@@ -597,14 +642,17 @@ export class OrderEditService {
     user: AuthUser,
     tenantId: string,
     id: string,
-    { assigneeMayEdit = false }: { assigneeMayEdit?: boolean } = {},
+    {
+      assigneeMayEdit = false,
+      termsChange = false,
+    }: { assigneeMayEdit?: boolean; termsChange?: boolean } = {},
   ) {
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId },
       include: {
         items: true,
         payments: true,
-        customer: { select: { name: true } },
+        customer: { select: { name: true, customerCode: true } },
         assignee: USER_REF_SELECT,
         appliedPromotions: { select: { promotionId: true } },
         branch: {
@@ -631,6 +679,17 @@ export class OrderEditService {
           message: 'This order does not belong to your branch',
         });
       }
+    }
+    // Điều khoản thanh toán chỉ đổi được khi hàng chưa rời kho.
+    if (
+      termsChange &&
+      (order.fulfillmentType === FulfillmentType.TAKEAWAY ||
+        !UNSHIPPED_ORDER_STATUSES.includes(order.status))
+    ) {
+      throw new ConflictException({
+        code: ErrorCode.ORDER_PAYMENT_TERMS_LOCKED,
+        message: `The payment terms of an order in ${order.status} can no longer change`,
+      });
     }
     // Đơn bán tại quầy đã thanh toán và giao xong ngay; sửa theo hành trình không áp dụng cho đơn này.
     if (
@@ -773,6 +832,7 @@ export class OrderEditService {
       customerId: string | undefined;
       shippingFee: number;
       grandTotal: number;
+      terms: { paymentTerms: string; debtDueDate: Date | null } | null;
     },
   ): Promise<OrderEventInput[]> {
     const { tenantId, order, dto, topLines, money, deposit } = ctx;
@@ -822,6 +882,8 @@ export class OrderEditService {
       discountValue: order.discountValue,
       depositAmount: order.depositAmount,
       grandTotal: order.grandTotal,
+      paymentTerms: order.paymentTerms,
+      debtDueDate: order.debtDueDate,
     };
     const after: Partial<Record<EditField, OrderFieldValue>> = {
       recipientName: dto.recipientName,
@@ -849,6 +911,8 @@ export class OrderEditService {
       depositAmount:
         deposit === undefined ? undefined : (deposit?.amount ?? null),
       grandTotal: ctx.grandTotal,
+      paymentTerms: ctx.terms?.paymentTerms,
+      debtDueDate: ctx.terms?.debtDueDate,
     };
     const changes = diffOrderFields(before, after, EDIT_FIELDS);
 

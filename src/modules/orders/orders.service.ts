@@ -1,3 +1,4 @@
+import { debtViewOf } from './order-read.mapper';
 import { postingOf } from '../../common/utils/tenant-scope';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -233,7 +234,9 @@ export class OrderService {
           fulfillmentType: FulfillmentType.TAKEAWAY,
           status,
           // Đơn quầy mở ở COMPLETED (thu ngay) thì chốt luôn lúc này: CHECK `orders_completed_at_required`.
-          ...(status === OrderStatus.COMPLETED ? { completedAt: now } : {}),
+          ...(status === OrderStatus.COMPLETED
+            ? { completedAt: now, deliveredAt: now }
+            : {}),
           // Trạng thái thanh toán suy ra sau khi ghi khoản tiền.
           subtotal: this.pricing.subtotalOf(lines),
           // Mã tham chiếu của quầy đồng thời là mã đơn, để hóa đơn và chuyển khoản gọi tên đơn giống nhau.
@@ -956,6 +959,8 @@ export class OrderService {
         },
         data: {
           ...completedData(now),
+          // Quầy thu tiền tại chỗ: hàng tới tay khách ngay lúc này.
+          deliveredAt: now,
           paymentMethod,
           customerPay,
           change: Math.max(0, customerPay - due),
@@ -1284,10 +1289,23 @@ export class OrderService {
       discountValue,
       items,
       payments,
+      debtDueDate,
+      debtAmount,
+      debtPaid,
+      debtReturned,
+      debtOutstanding,
       ...rest
     } = order;
     return {
       ...rest,
+      ...debtViewOf({
+        paymentTerms: rest.paymentTerms,
+        debtDueDate,
+        debtAmount,
+        debtPaid,
+        debtReturned,
+        debtOutstanding,
+      }),
       payments: payments.map((payment) => ({
         ...payment,
         amount: Number(payment.amount),

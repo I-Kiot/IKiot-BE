@@ -11,6 +11,7 @@ import {
   UpdateCustomerDto,
 } from './dto/customer.dto';
 import type { Prisma } from '../../../generated/prisma/client';
+import { toDong } from '../../common/utils/money';
 import { ErrorCode } from '../../common/errors/error-codes';
 import {
   BRANCH_NAME_SELECT,
@@ -92,6 +93,9 @@ export class CustomerService {
         { phone: { contains: query.search, mode: 'insensitive' } },
       ];
     }
+    if (query.hasDebt) {
+      where.outstandingDebt = { gt: 0 };
+    }
     if (query.branchId) {
       where.orders = { some: { tenantId, branchId: query.branchId } };
     }
@@ -138,6 +142,8 @@ export class CustomerService {
 
     const data = rows.map((customer) => ({
       ...customer,
+      outstandingDebt: toDong(customer.outstandingDebt),
+      creditLimit: toDong(customer.creditLimit),
       orders: customer.orders.map((order) => ({
         ...order,
         branch: namedBranch(order.branch),
@@ -182,7 +188,8 @@ export class CustomerService {
   }
 
   async remove(tenantId: string, id: string) {
-    await this.findRow(tenantId, id);
+    const customer = await this.findRow(tenantId, id);
+    if (toDong(customer.outstandingDebt) > 0) this.throwHasDebt();
     await this.prisma.customer.update({
       where: { id },
       data: { isDeleted: true },
@@ -192,11 +199,28 @@ export class CustomerService {
 
   /** Xoá mềm nhiều khách, lọc theo tenant. */
   async removeMany(tenantId: string, ids: string[]) {
+    const owing = await this.prisma.customer.count({
+      where: {
+        tenantId,
+        id: { in: ids },
+        isDeleted: false,
+        outstandingDebt: { gt: 0 },
+      },
+    });
+    if (owing > 0) this.throwHasDebt();
     const result = await this.prisma.customer.updateMany({
       where: { tenantId, id: { in: ids }, isDeleted: false },
       data: { isDeleted: true },
     });
     return { success: true, deleted: result.count };
+  }
+
+  /** Khách còn nợ không được xoá. */
+  private throwHasDebt(): never {
+    throw new ConflictException({
+      code: ErrorCode.CUSTOMER_HAS_DEBT,
+      message: 'A customer with outstanding debt cannot be deleted',
+    });
   }
 
   private async findRow(tenantId: string, id: string) {

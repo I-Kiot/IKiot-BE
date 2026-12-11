@@ -1029,4 +1029,120 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       expect(await types(id)).toEqual(['CREATED']);
     });
   });
+
+  describe('payment terms', () => {
+    const staffNoCredit = {
+      ...owner,
+      userId: staffId,
+      systemRole: SystemRole.STAFF,
+      branchId,
+      permissions: new Set<string>(),
+    } as unknown as AuthUser;
+
+    it('switches a confirmed order to CREDIT and back, logging the change and reading it', async () => {
+      const id = await createOrder();
+      const detail = await edit(id, {
+        paymentTerms: 'CREDIT',
+        debtDueDate: '2027-03-01',
+      });
+      expect(detail).toMatchObject({
+        paymentTerms: 'CREDIT',
+        debtDueDate: '2027-03-01',
+        debt: { amount: 0, paid: 0, returned: 0, outstanding: 0 },
+      });
+      const event = await prisma.orderEvent.findFirstOrThrow({
+        where: { orderId: id, type: 'EDITED' },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(event.changes).toMatchObject({
+        paymentTerms: { from: 'NORMAL', to: 'CREDIT' },
+      });
+      const back = await edit(id, { paymentTerms: 'NORMAL' });
+      expect(back).toMatchObject({
+        paymentTerms: 'NORMAL',
+        debtDueDate: null,
+        debt: null,
+      });
+    });
+
+    it('allows it on a packed order and locks it once shipping', async () => {
+      const packed = await createOrder();
+      await prisma.order.update({
+        where: { id: packed },
+        data: { status: OrderStatus.PACKED },
+      });
+      expect(await edit(packed, { paymentTerms: 'CREDIT' })).toMatchObject({
+        paymentTerms: 'CREDIT',
+      });
+
+      const shipping = await createOrder();
+      await prisma.order.update({
+        where: { id: shipping },
+        data: { status: OrderStatus.SHIPPING },
+      });
+      await expect(
+        edit(shipping, { paymentTerms: 'CREDIT' }),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: ErrorCode.ORDER_PAYMENT_TERMS_LOCKED },
+      });
+      expect((await orderRow(shipping)).paymentTerms).toBe('NORMAL');
+    });
+
+    it('needs the permission and a real customer to switch to CREDIT', async () => {
+      const id = await createOrder();
+      await expect(
+        edits.update(staffNoCredit, tenantId, id, { paymentTerms: 'CREDIT' }),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.ORDER_CREDIT_DENIED },
+      });
+      const walkIn = await prisma.customer.create({
+        data: { tenantId, name: 'Khách vãng lai', customerCode: 'KH_VANGLAI' },
+      });
+      const toWalkIn = await createOrder({ customerId: walkIn.id });
+      await expect(
+        edit(toWalkIn, { paymentTerms: 'CREDIT' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { code: ErrorCode.ORDER_CREDIT_CUSTOMER_REQUIRED },
+      });
+      // Đổi khách của đơn CREDIT sang vãng lai cũng bị chặn.
+      const credit = await createOrder({ paymentTerms: 'CREDIT' });
+      await expect(
+        edit(credit, { customerId: walkIn.id }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.ORDER_CREDIT_CUSTOMER_REQUIRED },
+      });
+      expect((await orderRow(credit)).customerId).toBe(customerId);
+    });
+
+    it('treats a DEBT payment as money taken, so the amounts lock', async () => {
+      const id = await createOrder({ paymentTerms: 'CREDIT' });
+      const order = await orderRow(id);
+      await prisma.payment.create({
+        data: {
+          tenantId,
+          orderId: id,
+          kind: 'DEBT',
+          method: 'CASH',
+          amount: Number(order.grandTotal),
+          status: 'PAID',
+          paidAt: new Date(),
+        },
+      });
+      expect(await codeOf(edit(id, { shippingFee: 300_000 }))).toBe(
+        ErrorCode.ORDER_EDIT_LOCKED_BY_PAYMENT,
+      );
+    });
+
+    it('keeps debt null on an ordinary order', async () => {
+      const id = await createOrder();
+      expect(await reads.findOne(owner, tenantId, id)).toMatchObject({
+        paymentTerms: 'NORMAL',
+        debtDueDate: null,
+        debt: null,
+      });
+    });
+  });
 });

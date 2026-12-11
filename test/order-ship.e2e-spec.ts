@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
 import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
@@ -204,6 +205,7 @@ describe('Shipments – POST /shipments, PATCH /shipments/:id/driver, POST /orde
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         InventoryService,
         StockUnitLedger,
         FulfillmentService,
@@ -1289,6 +1291,16 @@ describe('Shipments – POST /shipments, PATCH /shipments/:id/driver, POST /orde
       const order = await orderOf(orderId);
       expect(order.status).toBe(OrderStatus.RECEIVED);
       expect(order.paymentStatus).toBe(OrderPaymentStatus.PAID);
+      // Hàng tới tay khách: ghi deliveredAt, SALE và hoá đơn ngay lúc giao.
+      expect(order.deliveredAt).not.toBeNull();
+      expect(
+        await prisma.salesJournalEntry.count({
+          where: { orderId, entryType: 'SALE' },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.invoice.count({ where: { orderId, status: 'ISSUED' } }),
+      ).toBe(1);
 
       const [cash] = await paymentsOf(orderId);
       expect(cash).toMatchObject({

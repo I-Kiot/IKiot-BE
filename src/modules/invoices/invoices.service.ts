@@ -67,7 +67,7 @@ export class InvoiceService {
     });
   }
 
-  /** Phát hành hoá đơn cho đơn COMPLETED, gọi lại không sao. */
+  /** Phát hành hoá đơn khi hàng tới tay khách, gọi lại không sao. */
   async issueForOrder(tx: Tx, orderId: string, actorId?: string | null) {
     const order = await this.loadOrder(tx, orderId);
     const existing = await this.liveSale(tx, orderId);

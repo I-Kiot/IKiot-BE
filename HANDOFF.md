@@ -1351,3 +1351,104 @@ FE
 - Sửa e2e `warehouse-layout.e2e-spec.ts` theo luật mới (đặt được 3 kệ sai chỗ, lưu sắp xếp bị từ chối, rồi xoá) nhưng **chưa chạy**. `tsc` + eslint sạch cả BE và FE. **Chưa xem trên trình duyệt.**
 - Bổ sung cùng ngày: thêm khu (`createNode`) cũng bỏ `assertSpace`, đặt tự do như kệ; hết chỗ trống thì FE đặt ở góc sàn. Bỏ luôn ghi chú màu vàng trong dialog «Đặt kệ». Chỉ còn `updateNode` đổi vị trí là kiểm chặt. `tsc` + eslint sạch, **chưa chạy test, chưa xem trên trình duyệt.**
 - FE: bỏ nút «Mẫu mới» trên thanh công cụ sơ đồ kho; giờ là mục cuối của dropdown chọn mẫu kệ (sau một đường kẻ), chọn thì mở dialog tạo mẫu và giữ nguyên mẫu đang chọn. `tsc` + eslint sạch, **chưa xem trên trình duyệt.**
+
+## 2026-12-11 - Doanh thu lúc giao, công nợ khách hàng, nhập – xuất – tồn
+
+Nhánh `feat/hungld-customer-debt-revenue` (BE và FE). Kế hoạch: `plans/revenue-debt/plan.md`. Contract: `docs/api-contract-order-flow.md` §2 (đơn công nợ), §5c (công nợ khách), §5d (nhập – xuất – tồn); công nợ NCC cũ đổi thành §5e.
+
+### Đã làm
+
+**BE**
+- B1 `1f44762`: cột `orders.delivered_at` (migration `20261211090000_order_delivered_at`), không backfill.
+- B2 `8be6d17`: `SALE` và hoá đơn ghi lúc hàng tới tay khách, không đợi `COMPLETED`. `postSale` nhận `RECEIVED` / `COMPLETED`; `business_date` = ngày VN của `delivered_at`. `deliver` ghi `deliveredAt` + `SALE` + `issueForOrder` trước khi ghi `Payment`; `hand-over` và POS cũng ghi `deliveredAt`. Nhánh `postSale` / `issueForOrder` cũ ở `confirm-remittance` giữ làm dự phòng cho đơn `RECEIVED` có từ trước deploy. Bất biến VĐ1-a/b/c trong `money-invariants.ts`; e2e "giao 30/11, nộp tiền 01/12" và e2e khoá sửa / huỷ sau khi giao.
+- B3 `53fbc20`: `deliveredAt` trên `OrderDetail` / `OrderListItem`; sửa contract §2 (đơn QR cũng qua `RECEIVED` rồi mới `COMPLETED`, `COMPLETED` là hành trình kết thúc).
+- B4 `b414ace`: migration `20261211100000_customer_debt_ledger`: cột công nợ trên đơn (`payment_terms`, `debt_due_date`, `debt_amount/paid/returned/outstanding`) và khách (`outstanding_debt`, `credit_limit`) kèm CHECK; bảng `customer_debt_entries` (chỉ ghi thêm, trigger chặn UPDATE); `payments_kind_check` thêm `DEBT`; `order_events_type_check` thêm `DEBT_CHARGED`, `DEBT_PAID`; quyền `orders:sell_on_credit`, `customers:collect_debt` (CATALOG + migration); hằng `PaymentTerms`, `CustomerDebtEntryType`; mã lỗi mới.
+- B5 `6ca69cd`: `DEBT` là tiền vào ở `payment-status.ts`, `held-undecided.ts`, `order-held-settle.service.ts`, `order-refund.ts`, `stats-reports.service.ts`, `cleanup-money.ts`.
+- B6 `58e1d09`: `CustomerDebtService` (`charge`, `recordReturn`, `collect` / `collectInTx`, `refundableOf`, `netRevenueOf`, hàm thuần `refundableFor`) và bất biến VĐ2-a/b/c/d.
+- B7 `bdd0946`: tạo / sửa đơn tay nhận `paymentTerms`, `debtDueDate`; helper `order-payment-terms.ts`; đọc đơn trả `paymentTerms`, `debtDueDate`, `debt` (`debtViewOf`); `order-edit` coi `DEBT` là đã thu.
+- B8 `dcf1bdd`: nối công nợ vào luồng: `collectionDueOf` (đơn CREDIT shipper thu 0), `deliver` ghi `CHARGE` và `COMPLETED` dù còn nợ, `hand-over` đơn CREDIT bỏ chặn `ORDER_PICKUP_BALANCE_DUE` và huỷ QR quầy đang mở, `inspect` trả hàng giảm nợ rồi mới hoàn phần trả dư (`refundSuggestion.debtOffset`), `refund` / `refund-excess` bị chặn ở phần trả dư.
+- B9 `ccb0e81`: `POST /customers/:id/debt-payments`, `GET /customers/:id/debt-entries`, `GET /customers/:id/debt-orders`, `GET /customers` thêm `outstandingDebt` + lọc `hasDebt`, xoá khách còn nợ → `CUSTOMER_HAS_DEBT`; change feed resource `customers`; thông báo chủ shop khi có người thu nợ.
+- B10 `e3b6025`: `GET /stats/customer-debts`, `GET /stats/supplier-debts`, `GET /stats/export/debts` (controller + service riêng).
+- B11 `90819ea`: `GET /stats/inventory-movement`, `GET /stats/export/inventory-movement` (kỳ và tồn tại ngày, hàng hỏng, `inTransit`, `ledgerStartsAt`).
+- B12: contract §2 / §5c / §5d và mục này.
+
+**FE** (`IKiot-FE`, cùng nhánh)
+- `e0f70ba`: "Đã giao lúc ..." và ghi chú doanh thu / hoá đơn đã ghi ngày giao ở `RECEIVED`.
+- `ee339cd`: chọn "Bình thường / Tính công nợ" và hạn trả ở form tạo / sửa đơn; ô chọn khách hiện nợ hiện tại.
+- `7f74333`: màn khách hàng có cột Công nợ, lọc "Còn nợ", dialog sổ nợ và dialog thu nợ (`components/customer-debt/collect-debt-dialog.tsx`, cũng mở từ thẻ thanh toán của đơn); `change-feed` thêm `customers`; mã lỗi mới trong `error-codes.ts`.
+- `8210ba3`: trang `reports/debts` (nợ khách / NCC theo kỳ, Excel).
+- `d43b288`: trang `reports/inventory-movement` (kỳ / tồn tại ngày, cảnh báo sổ chưa đủ, hàng đang chuyển, Excel).
+- `2f06c3e`: hai mục menu Báo cáo và quyền hiển thị.
+- Mobile không đổi (app shipper đã gửi `NONE/0` khi `amountDue = 0`).
+
+### Quyết định
+
+Đã chốt với chủ dự án:
+- Công nợ chỉ cho đơn "Tính công nợ" (`paymentTerms = CREDIT`); hoá đơn và doanh thu ghi lúc hàng tới tay khách (`delivered_at`), đúng nguyên tắc lập hoá đơn khi chuyển quyền sở hữu, không phân biệt đã thu tiền.
+- Đơn thường giữ luồng cũ: vẫn phải thu đủ khi giao, `COMPLETED` khi chủ nhận tiền / QR về; chỉ đổi thời điểm ghi `SALE` + hoá đơn sang lúc giao.
+- Tiền đã thu của đơn = các khoản thanh toán gắn đơn (cọc, trả trước, thu nợ, tiền shipper thu hộ), không phải toàn bộ sổ quỹ.
+- Công nợ lưu thành trường riêng (đơn, khách) kèm sổ phát sinh.
+- Đơn công nợ khi giao: shipper không thu tiền.
+- Phạm vi: chỉ đơn tạo tay (chưa POS), quyền `orders:sell_on_credit`, chặn khách vãng lai, hoá đơn là chứng từ nội bộ.
+- Hạn trả nợ không bắt buộc nhập.
+
+Mặc định "theo đề xuất" (chưa có ý kiến ngược lại), kèm lý do:
+- Sửa / huỷ đơn đã có hoá đơn: không làm đường mới; sau khi giao chỉ có trả hàng (RETURN âm + hoá đơn điều chỉnh âm ngày trả). Vì hoá đơn / doanh thu đã thuộc kỳ báo cáo, điều chỉnh bằng chứng từ mới ở kỳ phát sinh; luật khoá sửa / huỷ hiện có đã chặn đúng chỗ (`ORDER_NOT_EDITABLE`, `ORDER_CANCEL_NOT_ALLOWED`).
+- Đơn công nợ `COMPLETED` ngay khi giao dù còn nợ. Vì hành trình đã xong và không có tiền ở shipper; giữ `RECEIVED` sẽ lẫn với "chờ shipper nộp tiền", phần thiếu đã có chỗ là công nợ.
+- Shipper không thu đơn công nợ. Vì app shipper đã gửi `NONE/0` khi `amountDue = 0` nên không phải phát hành lại app, quy trình nộp tiền không đổi, thu nợ là việc của cửa hàng có chứng từ riêng.
+- Thu nợ dùng `Payment` loại `DEBT`, không dùng `BALANCE`. Vì màn chi tiết đơn lấy `BALANCE` mới nhất làm "tiền thu khi giao"; loại riêng tránh hiện nhầm và tách được "thu nợ" trong báo cáo.
+- Thu nợ phân bổ FIFO theo đơn giao sớm nhất, hoặc theo `orderId`; không nhận trả dư. Vì khách quen trả nợ cũ trước, tuổi nợ đúng; trả dư sẽ phát sinh "tiền gửi của khách" ngoài phạm vi.
+- Quỹ của thu nợ đi như trả NCC (tiền mặt có `locationId` vào két đó, không thì quỹ chủ, CK vào ngân hàng). Vì dùng lại quy ước quỹ D8, đối soát két không lệch.
+- Đơn công nợ chỉ hoàn phần khách trả dư; trả hàng giảm nợ trước. Vì hoàn khi khách còn nợ thì shop vừa trả tiền vừa tăng nợ, khó đối soát; chặn thì nợ không bao giờ âm.
+- Cần cả sổ `customer_debt_entries` lẫn trường riêng. Vì trường riêng chỉ cho số hiện tại, báo cáo đầu kỳ / tăng / giảm / cuối kỳ của kỳ cũ phải ra đúng sau khi nợ đã về 0; dựng lại từ ba bảng dễ lệch do phần giảm do trả hàng phụ thuộc thứ tự sự kiện.
+- Người gắn chi nhánh chỉ thấy nợ của chi nhánh mình (`branch_id` của dòng sổ). Vì giống phạm vi báo cáo doanh thu.
+- VAT chưa tách, doanh thu đã gồm VAT. Vì giá bán và hoá đơn nội bộ đang gồm VAT; tách đúng thuế suất từng dòng là việc riêng.
+- Đơn `RECEIVED` có trước deploy: `SALE` vào ngày được xác nhận, không ghi lùi. Vì nhật ký chỉ ghi thêm, không sửa kỳ đã báo cáo.
+- N-X-T: hàng đang chuyển hiện riêng (`inTransit`), không cộng vào tồn nơi nào. Vì chuyển đi ghi lúc xuất, chuyển đến ghi lúc nhận, không có kho trung gian; cộng các nơi sẽ hụt đúng số đang trên đường.
+- N-X-T: cảnh báo `ledgerIncomplete` thay vì dựng lùi trước mốc `ledgerStartsAt`. Vì sổ kho theo lô chỉ đủ từ migration `20261002120000`.
+- Đường thu nợ là đường duy nhất cho tiền vào đơn CREDIT sau khi giao (bất biến VĐ2). QR / `BALANCE` sau giao sẽ làm lệch nợ.
+
+Quyết định kỹ thuật phát sinh:
+- Route báo cáo mới nằm ở controller / service riêng dưới `/stats` (`debt.controller.ts`, `inventory-movement.controller.ts`), không sửa `stats.controller.ts`.
+- Khoá ngoại sổ nợ: `customer_id`, `order_id` CASCADE (giống sổ NCC); `order_return_id`, `branch_id`, `payment_id`, `cash_flow_id`, `created_by` SET NULL; trigger chỉ cho năm cột đó về NULL.
+- Thu nợ phải ghi `CashFlow` loại `ORDER_PAYMENT` (báo cáo theo người thu đọc loại này); `CustomerDebtService.collect` không kiểm `locationId`, route kiểm bằng `canActAt`.
+- Contract: mục "Công nợ NCC, lịch sử nhận tiền, lịch sử giá" đổi số thành §5e để nhường §5c / §5d.
+
+### Đã kiểm chứng
+- Chạy lại ngày 11/12 trên `ikiot_e2e` (`MAIL_HOST=` trống): `customer-debt`, `customer-debt-collect`, `stats-debts`, `inventory-movement`, `order-remittance` = 5 suite, 45 test, đều pass.
+- Unit chạy lại: `customer-debt.service.spec`, `debt-summary.spec`, `inventory-movement.spec`, `payment-status.spec`, `change-feed.coverage.spec` = 7 suite, 67 test pass.
+- Theo từng commit (báo cáo task): `prisma format` / `generate`, `tsc`, eslint file sửa, `check-permissions`, `prisma migrate deploy` + `migrate diff` trên `ikiot_e2e` khớp schema; e2e các suite đã sửa (`order-reads`, `order-create`, `order-edit`, `order-ship`, `order-pickup`, `order-return`, `stock-units-orders`, `permission-catalog`) và `assertMoneyInvariants` (VĐ1, VĐ2) ở các suite đụng tiền. FE: `tsc`, eslint.
+
+### Chưa kiểm chứng / còn lại
+- Chưa mở trình duyệt với BE thật cho các màn FE mới (form công nợ, dialog thu nợ / sổ nợ, hai trang báo cáo, hiển thị `deliveredAt`).
+- Chưa chạy toàn bộ e2e (`pnpm run test:e2e --runInBand`); sẽ chạy ở bước cuối trước 15/12.
+- Lỗi có sẵn trên `dev`, không do đợt này: 2 ca `order-edit` và các suite `*.excel.spec.ts`.
+- Chưa làm (tuỳ chọn): hạn mức nợ (cột `credit_limit` có, mã `CUSTOMER_CREDIT_LIMIT_EXCEEDED` đã khai báo, chưa kiểm), tuổi nợ trên báo cáo (mới có `ageDays` ở `debt-orders`), nợ đầu kỳ (`OPENING`), xoá nợ (`ADJUST`), bán nợ tại quầy POS, shipper thu một phần, nhãn "Đơn công nợ" trên app shipper, tách VAT, thẻ kho, cột thất lạc trong N-X-T, chuyển đơn thường đã giao thành công nợ.
+- Màn Khách hàng: lọc "Còn nợ" đang lọc phía trình duyệt trên 100 khách đầu tiên (BE có `hasDebt` nhưng FE chưa dùng); shop có hơn 100 khách sẽ thiếu.
+- Pháp lý: NĐ 123/2020 Điều 9 đã được NĐ 70/2025 sửa; chưa đọc toàn văn điều khoản hiện hành, cần dẫn đúng điều khoản trước khi trình bày với hội đồng.
+
+## 2026-12-11 - Báo cáo tài chính nhiều kỳ, sửa 3 lỗi hiển thị đơn công nợ
+
+### Đã làm
+- Sửa 3 lỗi thấy khi test đơn công nợ trên trình duyệt:
+  - Lịch sử đơn hiện mã thô `DEBT_CHARGED` / `DEBT_PAID`. FE `src/types/order-event.ts` thêm nhãn "Ghi công nợ khi giao" / "Thu nợ".
+  - Dialog giao hàng của shipper ghi "Đơn đã cọc đủ" cho đơn công nợ. BE `shipment-view.ts` trả thêm `order.paymentTerms`; FE `deliver-dialog.tsx` hiện câu riêng cho đơn công nợ.
+  - Nhãn "Không phải thu (đã cọc đủ)" sai với đơn công nợ. `COLLECTION_METHOD_LABELS.NONE` đổi thành "Không phải thu"; thẻ thanh toán đơn hiện "Không thu (đơn công nợ)" khi `paymentTerms = CREDIT`.
+- `GET /stats/financial-statement` (chi tiết ở CLAUDE.md, mục Dashboards & reporting). FE: tab đầu tiên "Báo cáo tài chính" ở `/reports`, chọn theo tháng / quý / năm, số kỳ, kỳ cuối; số luôn có dấu `+` / `-`, dương xanh, âm đỏ. Trên tab này thanh công cụ ẩn khoảng ngày và nút Xuất Excel (file xuất theo khoảng ngày, không theo kỳ).
+
+### Quyết định
+- Dấu do BE quyết, FE chỉ in. Vì ba sổ có quy ước dấu khác nhau (sổ nợ: tăng nợ dương; sổ quỹ: số dương kèm loại), để FE đổi dấu thì mỗi màn đọc sẽ tự hiểu một kiểu.
+- Công nợ là số âm (tiền chưa về), khách trả nợ là số dương. Theo yêu cầu "công nợ hoặc nợ cần thanh toán là −".
+- Gom theo tháng trong SQL, ghép kỳ bằng hàm thuần. Vì quý / năm phải bằng đúng tổng các tháng, và không truy vấn trong vòng lặp.
+- Nợ NCC khi xem một chi nhánh là `null` (FE hiện "—"), không phải 0. Vì sổ NCC không có nơi; 0 sẽ đọc như "chi nhánh này không nợ ai".
+- Không cho `endPeriod` sau kỳ hiện tại. Vì số dư "cuối kỳ" của kỳ tương lai chỉ là số dư hôm nay, dễ đọc nhầm.
+- Chọn một kho thì phần doanh thu trống, giống các tab khác (doanh thu gắn nơi bán).
+
+### Đã kiểm chứng
+- Unit `financial-statement.spec` 8 test pass; `tsc`, eslint các file sửa, `pnpm run build`, e2e `di-check` pass. `pnpm run test`: 97/103 suite pass, 6 suite `*.excel.spec.ts` fail là lỗi có sẵn (ghi ở mục trên), không đụng file đợt này.
+- FE `tsc` pass, eslint thư mục `reports` sạch.
+- Trình duyệt (DB local, đơn công nợ ORDA3AAD7826D): theo tháng, T12/2026 doanh thu +1.090.000, giá vốn −654.000, thu nợ +500.000, khách còn nợ −590.000; theo quý, Q4/2026 bằng tổng T11 + T12.
+
+### Chưa làm
+- Chưa có e2e cho `/stats/financial-statement` (chưa chạy được Postgres e2e trong đợt này) và chưa có file Excel cho báo cáo này.
+- Chưa test lại 3 lỗi hiển thị trên trình duyệt sau khi sửa (đã qua `tsc`, unit `shipment`).

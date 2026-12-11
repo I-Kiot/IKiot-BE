@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
 import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
@@ -222,6 +223,7 @@ describe('/order-returns – OrderReturnService', () => {
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         OrderService,
         OrderPricingService,
         ManualOrderService,
@@ -614,6 +616,7 @@ describe('/order-returns – OrderReturnService', () => {
         max: total,
         goodsValue: total,
         shippingFee: 0,
+        debtOffset: 0,
         received: total,
         refunded: 0,
       });

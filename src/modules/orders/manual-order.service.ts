@@ -7,6 +7,12 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CustomerService } from '../customers/customers.service';
+import { PaymentTerms } from '../../common/constants/customer-debt';
+import {
+  assertCanSellOnCredit,
+  debtDueDateFor,
+  parseDebtDueDate,
+} from './order-payment-terms';
 import { OrderService } from './orders.service';
 import { OrderPricingService, type PricedLine } from './order-pricing.service';
 import { OrderCustomizationService } from './order-customization.service';
@@ -195,6 +201,9 @@ export class ManualOrderService {
     if (dto.sellerId) await this.assertSeller(tenantId, dto.sellerId);
     if (dto.customerId)
       await this.orders.assertCustomerExists(tenantId, dto.customerId);
+    if (dto.paymentTerms === PaymentTerms.CREDIT)
+      await this.assertCreditCustomer(user, tenantId, dto);
+    parseDebtDueDate(dto.debtDueDate);
 
     // Id của Branch cũng là id của Location nên chính chi nhánh là phương án cuối.
     const defaultSource =
@@ -266,6 +275,24 @@ export class ManualOrderService {
       deposit,
       isPickup,
     };
+  }
+
+  /** Đơn công nợ: người lập có quyền và khách là khách thật (khách gõ tay là khách thật, không gắn khách là vãng lai). */
+  private async assertCreditCustomer(
+    user: AuthUser,
+    tenantId: string,
+    dto: Pick<CreateOrderDto, 'customerId' | 'customer'>,
+  ) {
+    const picked = dto.customerId
+      ? await this.prisma.customer.findFirst({
+          where: { id: dto.customerId, tenantId },
+          select: { customerCode: true },
+        })
+      : null;
+    assertCanSellOnCredit(
+      user,
+      dto.customerId ? picked : dto.customer ? { customerCode: null } : null,
+    );
   }
 
   /** Khách gõ tay trên form: khớp theo số điện thoại hoặc tạo mới, trước transaction (như trước khi tách). */
@@ -340,6 +367,11 @@ export class ManualOrderService {
           ? new Date(dto.requestedDeliveryDate)
           : undefined,
         note: dto.note,
+        paymentTerms: dto.paymentTerms ?? PaymentTerms.NORMAL,
+        debtDueDate: debtDueDateFor(
+          dto.paymentTerms ?? PaymentTerms.NORMAL,
+          dto.debtDueDate,
+        ),
         // Một câu INSERT cho mọi dòng để con của combo tham chiếu được cha được chèn cùng lúc.
         items: { createMany: { data: items } },
         appliedPromotions: { create: appliedPromotions },

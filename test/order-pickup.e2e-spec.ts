@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
 import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
@@ -171,6 +172,7 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         InventoryService,
         StockUnitLedger,
         FulfillmentService,
@@ -443,7 +445,10 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
         response: { code: ErrorCode.ORDER_COLLECTION_AMOUNT_MISMATCH },
       });
       await pickups.handOver(owner, tenantId, id, {});
-      expect((await orderOf(id)).status).toBe(OrderStatus.COMPLETED);
+      const handed = await orderOf(id);
+      expect(handed.status).toBe(OrderStatus.COMPLETED);
+      // Khách nhận tại quầy: ghi deliveredAt cùng lúc chốt đơn.
+      expect(handed.deliveredAt).not.toBeNull();
     });
 
     it('cannot be handed over twice', async () => {

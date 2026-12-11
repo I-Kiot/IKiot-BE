@@ -6,6 +6,7 @@ import { InventoryModule } from '../inventories/inventories.module';
 import { StockUnitsModule } from '../stock-units/stock-units.module';
 import { NotificationModule } from '../notifications/notifications.module';
 import { InvoiceModule } from '../invoices/invoices.module';
+import { CustomerModule } from '../customers/customers.module';
 
 @Module({
   // Phụ thuộc: kho, thông báo.
@@ -14,6 +15,7 @@ import { InvoiceModule } from '../invoices/invoices.module';
     NotificationModule,
     InvoiceModule,
     StockUnitsModule,
+    CustomerModule,
   ],
   controllers: [ShipmentController],
   providers: [ShipmentService, ShipmentDeliveryService],

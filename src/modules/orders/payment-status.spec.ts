@@ -45,6 +45,16 @@ describe('derivePaymentStatus', () => {
     expect(derivePaymentStatus(1000, [paid('FULL', 1000)]).status).toBe(S.PAID);
   });
 
+  it('counts a DEBT collection as received', () => {
+    expect(
+      derivePaymentStatus(1000, [paid('BALANCE', 600), paid('DEBT', 400)]),
+    ).toMatchObject({ status: S.PAID, received: 1000, net: 1000, due: 0 });
+    expect(derivePaymentStatus(1000, [paid('DEBT', 300)])).toMatchObject({
+      status: S.PARTIALLY_PAID,
+      due: 700,
+    });
+  });
+
   it('flags an overpayment', () => {
     expect(derivePaymentStatus(1000, [paid('FULL', 1200)])).toMatchObject({
       status: S.PAID,

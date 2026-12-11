@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
 import { PrismaModule } from './../src/prisma/prisma.module';
@@ -166,6 +167,7 @@ describe('Stock units – pack, cancel, ship and counter handover', () => {
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         InventoryService,
         StockUnitLedger,
         StockUnitsService,

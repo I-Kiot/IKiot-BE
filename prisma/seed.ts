@@ -247,9 +247,13 @@ const CATALOG: Record<
       'pack',
       'ship',
       'confirm_cash',
+      // Quyền riêng: tạo đơn tính công nợ.
+      'sell_on_credit',
     ],
     label: 'Đơn hàng',
     descriptions: {
+      sell_on_credit:
+        'Chọn "Tính công nợ" khi tạo đơn tay: khách nhận hàng rồi trả tiền sau, số chưa thu ghi thành công nợ của khách. Không áp dụng cho khách vãng lai.',
       // Người phụ trách không được miễn ở bước này (ASSIGNEE_MAY_SHIP).
       ship: 'Bấm "Bắt đầu vận chuyển" ở đơn hàng (Đã lấy hàng → Đang vận chuyển), tức xác nhận hàng đã giao cho ĐVVC: trừ tồn kho và gỡ phần hàng đang giữ cho đơn. Chỉ làm được tại kho xuất mình được phân công. Người phụ trách đơn cũng cần quyền này.',
     },
@@ -343,8 +347,13 @@ const CATALOG: Record<
 
   // ── Resource mới, cũ không kiểm quyền ──
   customers: {
-    actions: ['create', 'read', 'update', 'delete'],
+    // 'collect_debt' là quyền riêng: thu nợ của khách.
+    actions: ['create', 'read', 'update', 'delete', 'collect_debt'],
     label: 'Khách hàng',
+    descriptions: {
+      collect_debt:
+        'Ghi nhận khách trả nợ cho các đơn công nợ (thu theo đơn hoặc theo thứ tự cũ trước) và xem sổ công nợ của khách.',
+    },
   },
   tickets: {
     actions: ['create', 'read', 'update', 'delete'],

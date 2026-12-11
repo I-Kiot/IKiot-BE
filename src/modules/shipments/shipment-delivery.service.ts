@@ -21,6 +21,7 @@ import {
   processSepayTransfer,
   type SepaySettled,
 } from '../orders/sepay-settlement';
+import { CustomerDebtService } from '../customers/customer-debt.service';
 import { lockOrder } from '../orders/order-lock';
 import { syncOrderPaymentStatus } from '../orders/payment-status';
 import { completedData } from '../orders/order-status';
@@ -31,7 +32,7 @@ import { toDong } from '../../common/utils/money';
 import { DeliverShipmentDto } from './dto/deliver-shipment.dto';
 import { PayCashDto } from './dto/pay-cash.dto';
 import {
-  amountStillDueOf,
+  collectionDueOf,
   loadShipmentDetail,
   localDayWindow,
   SHIPMENT_SUMMARY_INCLUDE,
@@ -95,6 +96,7 @@ const DELIVERY_SELECT = {
       branchId: true,
       grandTotal: true,
       depositAmount: true,
+      paymentTerms: true,
       payments: { select: { kind: true, status: true, amount: true } },
     },
   },
@@ -113,6 +115,7 @@ export class ShipmentDeliveryService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationService,
     private readonly invoices: InvoiceService,
+    private readonly customerDebt: CustomerDebtService,
   ) {}
 
   async listMine(user: AuthUser, tenantId: string) {
@@ -287,7 +290,7 @@ export class ShipmentDeliveryService {
     }
 
     // Tính lại số còn phải thu trong transaction.
-    const amountDue = amountStillDueOf(shipment.order);
+    const amountDue = collectionDueOf(shipment.order);
     assertCollectionMatches(amountDue, dto.paymentMethod, dto.collectedAmount);
 
     const method = dto.paymentMethod;
@@ -333,8 +336,8 @@ export class ShipmentDeliveryService {
       // Trạng thái thanh toán suy ra sau khi ghi khoản tiền mặt.
       const orderData =
         nextOrderStatus === OrderStatus.COMPLETED
-          ? completedData(now)
-          : { status: nextOrderStatus };
+          ? { ...completedData(now), deliveredAt: now }
+          : { status: nextOrderStatus, deliveredAt: now };
       const orderClaimed = await tx.order.updateMany({
         where: {
           id: shipment.order.id,
@@ -355,7 +358,7 @@ export class ShipmentDeliveryService {
         select: { kind: true, status: true, amount: true },
       });
       if (
-        amountStillDueOf({ ...shipment.order, payments: freshPayments }) !==
+        collectionDueOf({ ...shipment.order, payments: freshPayments }) !==
         amountDue
       ) {
         throw new BadRequestException({
@@ -376,16 +379,19 @@ export class ShipmentDeliveryService {
           amount: method === DeliveryCollectionMethod.NONE ? 0 : amountDue,
         },
       });
-      // Đã cọc đủ thì COMPLETED ngay ở đây: ghi SALE (hàng đã rời kho lúc xuất) và xuất hoá đơn luôn.
-      if (nextOrderStatus === OrderStatus.COMPLETED) {
-        await postSale(tx, {
-          orderId: shipment.order.id,
-          actor: { id: user.userId },
-          now,
-          source: SalesJournalSource.DELIVERY,
-        });
-        await this.invoices.issueForOrder(tx, shipment.order.id, user.userId);
-      }
+      // Hàng tới tay khách (RECEIVED hay COMPLETED): ghi SALE ngày giao và xuất hoá đơn luôn.
+      await postSale(tx, {
+        orderId: shipment.order.id,
+        actor: { id: user.userId },
+        now,
+        source: SalesJournalSource.DELIVERY,
+      });
+      await this.invoices.issueForOrder(tx, shipment.order.id, user.userId);
+      // Đơn công nợ: phần chưa thu thành nợ của khách ngay lúc giao (no-op với đơn thường).
+      await this.customerDebt.charge(tx, {
+        orderId: shipment.order.id,
+        actor: userActor(user),
+      });
 
       if (method === DeliveryCollectionMethod.CASH) {
         await tx.payment.create({
@@ -452,6 +458,7 @@ export class ShipmentDeliveryService {
           status: true,
           grandTotal: true,
           depositAmount: true,
+          paymentTerms: true,
           payments: true,
         },
       });
@@ -461,7 +468,7 @@ export class ShipmentDeliveryService {
           message: 'The order is not waiting for its payment any more',
         });
       }
-      const due = amountStillDueOf(order);
+      const due = collectionDueOf(order);
       if (due === 0) {
         throw new BadRequestException({
           code: ErrorCode.ORDER_COLLECTION_AMOUNT_MISMATCH,
@@ -550,10 +557,11 @@ export class ShipmentDeliveryService {
           status: true,
           grandTotal: true,
           depositAmount: true,
+          paymentTerms: true,
           payments: true,
         },
       });
-      const due = amountStillDueOf(order);
+      const due = collectionDueOf(order);
       if (order.status !== OrderStatus.RECEIVED || due === 0) {
         throw new ConflictException({
           code: ErrorCode.ORDER_QR_PAYMENT_NOT_PENDING,

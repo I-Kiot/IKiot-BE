@@ -27,6 +27,12 @@ export interface JournalActor {
   id: string | null;
 }
 
+/** Đơn đã tới tay khách (RECEIVED) hoặc đã chốt (COMPLETED) thì được ghi SALE. */
+export const SALE_POSTABLE_STATUSES: readonly string[] = [
+  OrderStatus.RECEIVED,
+  OrderStatus.COMPLETED,
+];
+
 const SALE_LEDGER_TYPES = [
   InventoryTxType.SALE,
   InventoryTxType.SALE_REVERSAL,
@@ -94,6 +100,7 @@ const ORDER_FOR_JOURNAL = {
   shippingFee: true,
   channelFee: true,
   completedAt: true,
+  deliveredAt: true,
   items: {
     select: {
       id: true,
@@ -154,7 +161,7 @@ function linesOf(amounts: EntryAmounts) {
   };
 }
 
-/** Ghi bút toán SALE khi đơn vừa COMPLETED; đã có thì trả null. */
+/** Ghi bút toán SALE khi hàng đã tới khách (RECEIVED / COMPLETED), ngày ghi sổ là ngày giao; đã có thì trả null. */
 export async function postSale(
   tx: Tx,
   input: {
@@ -165,7 +172,7 @@ export async function postSale(
   },
 ): Promise<{ id: string } | null> {
   const order = await loadOrder(tx, input.orderId);
-  if (order.status !== OrderStatus.COMPLETED) return null;
+  if (!SALE_POSTABLE_STATUSES.includes(order.status)) return null;
   const existing = await tx.salesJournalEntry.findFirst({
     where: { orderId: order.id, entryType: SalesJournalEntryType.SALE },
     select: { id: true },
@@ -187,7 +194,8 @@ export async function postSale(
     data: {
       ...snapshotOf(order),
       entryType: SalesJournalEntryType.SALE,
-      businessDate: businessDate(input.now),
+      // Ngày giờ VN của lúc giao; đơn cũ chưa có deliveredAt thì lấy lúc ghi.
+      businessDate: businessDate(order.deliveredAt ?? input.now),
       goodsAmount: amounts.goods,
       shippingAmount: amounts.shipping,
       totalAmount: amounts.total,
@@ -215,7 +223,7 @@ export async function postReturn(
     now: Date;
     source: SalesJournalSource;
   },
-): Promise<{ id: string } | null> {
+): Promise<{ id: string; total: number } | null> {
   const sale = await tx.salesJournalEntry.findFirst({
     where: {
       orderId: input.orderId,
@@ -238,7 +246,7 @@ export async function postReturn(
   });
   if (amounts.lines.length === 0) return null;
 
-  return tx.salesJournalEntry.create({
+  const entry = await tx.salesJournalEntry.create({
     data: {
       ...snapshotOf(order),
       orderReturnId: input.orderReturnId,
@@ -252,8 +260,10 @@ export async function postReturn(
       actorId: input.actor.id,
       lines: linesOf(amounts),
     },
-    select: { id: true },
+    select: { id: true, totalAmount: true },
   });
+  // `total` âm: giá trị bút toán RETURN, để trừ nợ đơn công nợ.
+  return { id: entry.id, total: toDong(entry.totalAmount) };
 }
 
 /** Đơn quầy trả cả đơn: mọi dòng trả hết số còn lại. */

@@ -127,9 +127,19 @@ CONFIRMED ──POST /orders/:id/pack──▶ PACKED ──POST /shipments (EXT
 (đơn tay tạo ra ở đây, A-2)  (C-1: khoá hàng, thiếu là chặn)     (C-2)       (ĐVVC đã lấy hàng)
                                                                      │ POST /orders/:id/ship  (C-2) ← trừ tồn kho (đúng phần đã khoá)
                                                                      ▼
-                                                                  SHIPPING ──deliver, tiền mặt──▶ RECEIVED ──confirm-remittance (A-10)──▶ COMPLETED
-                                                                     └──deliver, QR / không còn phải thu (C-5 + A-10)──────────────────▶ COMPLETED
+                                                                  SHIPPING ──deliver, tiền mặt──▶ RECEIVED ──chủ nhận tiền mặt (A-10)──▶ COMPLETED
+                                                                     ├──deliver, QR──────────────────▶ RECEIVED ──SePay báo tiền về──▶ COMPLETED
+                                                                     └──deliver, không còn phải thu (C-5 + A-10)──────────────────────▶ COMPLETED
 ```
+
+*(Cập nhật 2026-12, sổ doanh thu theo ngày giao)* Mọi đơn giao tận nơi đều đi qua `RECEIVED` rồi mới `COMPLETED` (tiền mặt và QR như nhau). **`deliver` là lúc hàng tới tay khách**: ghi `orders.delivered_at`, phát hành hoá đơn và ghi bút toán `SALE` (doanh thu) ở bước này, không đợi `COMPLETED`. `COMPLETED` là **hành trình kết thúc**: không còn tiền treo ở shipper (tiền mặt chủ đã nhận) hay ở QR (SePay đã báo về). `confirm-remittance` chỉ nhận tiền mặt và chuyển đơn `COMPLETED`; **không còn phát hành hoá đơn hay ghi `SALE` với đơn mới** (đã làm lúc giao), nhánh đó chỉ giữ dự phòng cho đơn `RECEIVED` có trước khi deploy mà chưa có hoá đơn / `SALE`.
+
+*(Cập nhật 2026-12-11, đơn công nợ)* Đơn tạo tay có thể chọn `paymentTerms = CREDIT` ("Tính công nợ", §5c). Với đơn này:
+- **Giao tận nơi**: shipper **không thu tiền** (`amountDue` của `/shipments/mine` = 0; `deliver` gửi `method: NONE`, `amount: 0`). `deliver` đi thẳng `SHIPPING → COMPLETED` dù khách còn thiếu tiền, ghi `deliveredAt`, `SALE`, hoá đơn, rồi ghi nợ (`CHARGE`) = doanh thu − tiền đã thu của đơn. Không qua `RECEIVED` vì không có tiền treo ở shipper; phần thiếu nằm ở công nợ, không phải ở hành trình.
+- **Giao tại quầy** (`pickup/hand-over`): không còn chặn `ORDER_PICKUP_BALANCE_DUE` khi còn tiền; mã QR quầy đang mở bị huỷ trong cùng transaction (để tiền không vào đơn sau khi giao, chỉ thu nợ mới được); phần còn thiếu thành nợ như trên.
+- `OrderDetail` / `OrderListItem` / phản hồi tạo đơn thêm `paymentTerms`, `debtDueDate`, `debt` (xem "Kiểu trả về"). Đơn NORMAL: `paymentTerms: 'NORMAL'`, `debtDueDate: null`, `debt: null`.
+- `POST /orders` và `PATCH /orders/:id` nhận thêm `paymentTerms?: 'NORMAL' | 'CREDIT'` và `debtDueDate?: 'YYYY-MM-DD' | null` (không bắt buộc). Chọn CREDIT cần quyền `orders:sell_on_credit` (thiếu → 403 `ORDER_CREDIT_DENIED`) và khách thật, không phải khách vãng lai `KH_VANGLAI` hay không gửi khách (→ 400 `ORDER_CREDIT_CUSTOMER_REQUIRED`). Chỉ đổi `paymentTerms` / `debtDueDate` khi đơn còn `CONFIRMED` / `PACKED` / `PICKED_UP` và không phải đơn POS, khác → 409 `ORDER_PAYMENT_TERMS_LOCKED`. `POST /orders/pos` không nhận CREDIT (trường bị bỏ qua).
+- Sửa đơn: khoản thu `DEBT` được tính là "đã thu" khi kiểm đơn có sửa được không.
 
 | `OrderStatus` | Nhãn | Ghi chú |
 |---|---|---|
@@ -138,8 +148,8 @@ CONFIRMED ──POST /orders/:id/pack──▶ PACKED ──POST /shipments (EXT
 | `PACKED` | Đóng đơn | Đã đóng gói, chờ shipper / ĐVVC đến lấy. **Hàng đã khoá** (`locked_stock`), chưa trừ `stock`. |
 | `PICKED_UP` | Đơn vị vận chuyển đã lấy hàng | Có `Shipment`. Hàng vẫn khoá, chưa trừ kho. |
 | `SHIPPING` | Đang vận chuyển | **Tồn kho đã trừ.** |
-| `RECEIVED` | Đã nhận hàng | Chỉ khi shipper thu **tiền mặt**: chờ chủ xác nhận đã nhận đủ tiền. |
-| `COMPLETED` | Hoàn thành | Kết thúc GĐ1. Hoàn hàng (GĐ2) mở từ đây. |
+| `RECEIVED` | Đã nhận hàng | Khách đã nhận hàng (`delivered_at`; đã có hoá đơn và bút toán `SALE`) nhưng tiền chưa về tay chủ: tiền mặt chờ chủ xác nhận đã nhận đủ, QR chờ SePay báo về. |
+| `COMPLETED` | Hoàn thành | Hành trình kết thúc: không còn tiền treo ở shipper / QR. Doanh thu đã ghi từ `delivered_at`, không phải lúc này. Hoàn hàng (GĐ2) mở từ đây. |
 | `CANCELLED` | Đã hủy | Hủy được từ `CONFIRMED` / `PACKED` / `PICKED_UP` (A-5, chốt 2026-10-05) – xem `POST /orders/:id/cancel`. |
 | `RETURNED` | Đã hoàn | Mọi dòng đã hoàn đủ (§5). |
 
@@ -171,6 +181,11 @@ OrderDetail = {
   paymentStatus: OrderPaymentStatus,  // UNPAID → PARTIALLY_PAID (đã cọc) → PAID
   recipientName, recipientPhone, deliveryAddress, requestedDeliveryDate, channelOrderRef,
   note, createdAt, updatedAt,
+  deliveredAt: string | null,         // ISO; lúc hàng tới tay khách (`deliver` thành công, hoặc khách nhận tại quầy); null khi chưa giao. Doanh thu ghi vào ngày này
+  completedAt: string | null,         // ISO; lúc đơn `COMPLETED` (hành trình kết thúc, có thể sau `deliveredAt` nhiều ngày)
+  paymentTerms: 'NORMAL' | 'CREDIT', // CREDIT = đơn công nợ (khách nhận hàng rồi trả sau), xem §5c
+  debtDueDate: string | null,         // 'YYYY-MM-DD'; hạn trả nợ, tuỳ chọn, chỉ có ý nghĩa với đơn CREDIT
+  debt: { amount, paid, returned, outstanding } | null,  // đơn CREDIT luôn có object (kể cả 0), đơn NORMAL là null; outstanding = amount − paid − returned
   items: OrderLine[],
   shipments: { id, status, carrierType, carrierName, trackingCode, driver: UserRef | null }[],
   returns: { id, code, status }[],
@@ -278,7 +293,7 @@ Gắn đơn mua lại (`REPLACEMENT_LINKED`) ghi hai sự kiện: ở đơn gố
 | `POST /orders/:id/ship` | chủ shop · người phụ trách đơn · `orders:ship` tại kho của fulfillment | `{ note? }` (ghi vào nhật trình shipment) – `PICKED_UP` → `SHIPPING`. Trong **một transaction**: nhận đơn bằng `updateMany(status: PICKED_UP)` (thua → `ORDER_STATUS_CONFLICT`), hàng đã được khoá lúc `pack`, nên `shipLockedStock` từng dòng **của fulfillment `HANDED_OVER`** (chứng từ khoá – giống A-5 trả khoá theo đúng các dòng đó) tại `fulfillment.locationId`, ghi sổ `SALE` kèm `orderItemId`; khoá không khớp → `INVENTORY_LOCK_MISMATCH` (409) – lỗi dữ liệu, không phải thiếu hàng. *(Bản trước: gom dòng thiếu → `ORDER_SHIP_INSUFFICIENT_STOCK`; không còn cần vì `pack` đã chặn.)* Dòng đã trừ → `SHIPPED` (dòng COMBO cha / dịch vụ không có tồn nên giữ nguyên), ghi `unitCostPrice`, `shippedBy/At`, shipment đang mở `PICKED_UP` → `IN_TRANSIT` + event. Không có fulfillment đã bàn giao / shipment đang mở → `SHIPMENT_FULFILLMENT_NOT_HANDED_OVER`. **Không** `notifyLowStock`: hàng trên kệ không đổi (khoá đã trừ khỏi kệ từ lúc đóng gói), nên không có ngưỡng mới nào bị vượt. Trả về `Shipment` (§4). Test: `test/order-ship.e2e-spec.ts`. | C-2 · C-9 |
 | `POST /orders/:id/pickup/collect` | chủ shop · người phụ trách đơn · `orders:ship` tại kho đóng gói *(cùng nhóm với `ship`)* | `{ method: 'CASH' \| 'BANK_TRANSFER_QR', note? }` – **chỉ đơn `STORE_PICKUP` đang `PACKED`** (đang chờ khách). Thu **số còn lại** = `grandTotal` − Σ khoản đã thu (cọc, thanh toán còn lại, một lần) + Σ hoàn; do server tính, client không gửi số tiền. Không còn gì phải thu → 400 `ORDER_COLLECTION_AMOUNT_MISMATCH`. `CASH`: ghi `Payment { BALANCE, CASH, PAID }` ngay (`remittanceStatus` giữ `NOT_APPLICABLE`: tiền thu tại cửa hàng, không qua shipper), khoản QR đang chờ nếu có thì `CANCELLED`, đơn `paymentStatus = PAID`. `BANK_TRANSFER_QR`: cần tài khoản ngân hàng của shop (`TENANT_BANKING_NOT_CONFIGURED`); ghi `Payment { BALANCE, SEPAY, PENDING, paymentReference ORD… }`, trả `payment.qrUrl`; bấm lại khi khoản chờ còn đúng số tiền **và còn hạn** thì dùng lại khoản đó (mã QR không đổi); khoản đã hết hạn thì huỷ (số khoản huỷ phải khớp số khoản đang mở, lệch → 409 `ORDER_QR_PAYMENT_NOT_PENDING`) và phát mã **mới** (không bao giờ trả mã đã hết hạn). Tiền về qua webhook SePay (`settleSepayBalance`): khoản `PAID`, đơn `paymentStatus = PAID` nhưng **vẫn `PACKED`**, nhân viên bấm `hand-over` sau. Trả về `{ order, payment: { reference, amount, status: 'PENDING', qrUrl: string, expiresAt: string } \| null }` (`expiresAt` ISO, hạn 15 phút; `null` khi `CASH`). Test: `test/order-pickup.e2e-spec.ts`, `test/sepay-qr-expiry.e2e-spec.ts`. | – · – |
 | `POST /orders/:id/pickup/hand-over` | như `pickup/collect` | `{ receiverName?, note? }` – giao hàng cho khách tại quầy, `PACKED` → `COMPLETED`, **không có shipment**. Yêu cầu số còn phải thu = 0 (còn tiền, kể cả QR chưa về → 409 `ORDER_PICKUP_BALANCE_DUE`). Trong **một transaction**: nhận đơn bằng `updateMany(status: PACKED)` (thua → `ORDER_STATUS_CONFLICT`), `shipLockedStock` từng dòng của fulfillment `PACKED` (giống `ship`: ghi sổ `SALE` kèm `orderItemId`, rút theo lô), dòng đơn → `SHIPPED`, fulfillment → `HANDED_OVER`, `shippedBy/At`, phát hành hoá đơn (`issueForOrder`). `receiverName`/`note` nối vào `Order.note` dạng `[Giao tại quầy] …`. Đơn không phải `STORE_PICKUP` → 400 `ORDER_NOT_STORE_PICKUP`; không ở `PACKED` → 409 `ORDER_PICKUP_NOT_READY`. Trả về `{ order }`. | – · – |
-| `POST /orders/:id/confirm-remittance` | `orders:confirm_cash` | `{ amount, note? }` – đơn `RECEIVED` có khoản `BALANCE` `PAID` `remittanceStatus = PENDING` (shipper đang giữ tiền mặt) → khoản `remittanceStatus = RECEIVED` (+ `remittanceConfirmedBy/At`; `note` nối vào ghi chú của khoản), đơn `COMPLETED`. Không có tiền mặt đang chờ (đơn QR chờ SePay, đơn chưa giao, đã xác nhận rồi) → 409 `ORDER_REMITTANCE_NOT_PENDING`. `amount` ≠ số shipper đã thu → 400 `ORDER_REMITTANCE_AMOUNT_MISMATCH` kèm `remittance: { held, amount, difference }` (chủ phải nhận **đủ**; nộp thiếu xử lý thế nào: chờ chốt). Ghi `CashFlow` INCOME tiền mặt ở bước này. Trả về `OrderDetail`. Test: `test/order-remittance.e2e-spec.ts`. | A-10 · D-9 |
+| `POST /orders/:id/confirm-remittance` | `orders:confirm_cash` | `{ amount, note? }` – đơn `RECEIVED` có khoản `BALANCE` `PAID` `remittanceStatus = PENDING` (shipper đang giữ tiền mặt) → khoản `remittanceStatus = RECEIVED` (+ `remittanceConfirmedBy/At`; `note` nối vào ghi chú của khoản), đơn `COMPLETED`. Không có tiền mặt đang chờ (đơn QR chờ SePay, đơn chưa giao, đã xác nhận rồi) → 409 `ORDER_REMITTANCE_NOT_PENDING`. `amount` ≠ số shipper đã thu → 400 `ORDER_REMITTANCE_AMOUNT_MISMATCH` kèm `remittance: { held, amount, difference }` (chủ phải nhận **đủ**; nộp thiếu xử lý thế nào: chờ chốt). Ghi `CashFlow` INCOME tiền mặt ở bước này. **Không còn phát hành hoá đơn hay ghi `SALE` với đơn mới** (đã làm lúc `deliver`, kèm `delivered_at`); nhánh đó chỉ giữ dự phòng cho đơn `RECEIVED` có trước khi deploy mà chưa có hoá đơn / `SALE`. Trả về `OrderDetail`. Test: `test/order-remittance.e2e-spec.ts`. | A-10 · D-9 |
 | `POST /orders/:id/confirm` | `orders:confirm` | *(Shopee – sau)* `{ assigneeId, lines?: [{ orderItemId, sourceLocationId?, customization? }] }` – `PENDING_CONFIRMATION` → `CONFIRMED`. Không giữ hàng. | A-3 · D-3 (Phase 2) |
 | `POST /orders/:id/cancel` | `orders:update` | `{ reason?, refundAmount?, refundMethod? }` – **chốt 2026-10-05**. Cho phép `CONFIRMED` / `PACKED` / `PICKED_UP` (chưa trừ kho); từ `SHIPPING` trở đi, hoặc đơn POS (`TAKEAWAY`, hủy qua `PATCH /orders/:id/status`) → `ORDER_CANCEL_NOT_ALLOWED` (409). Một transaction: nhận đơn bằng `updateMany(status)` (thua → `ORDER_STATUS_CONFLICT`), ghi `cancelledBy/At`, `cancelReason`; fulfillment `PACKED` / `HANDED_OVER` → `releaseLockedStock` từng dòng tại kho đóng gói rồi `CANCELLED`; shipment chưa kết thúc → `CANCELLED`; dòng `PENDING` → `CANCELLED`. **Tiền cọc**: đơn có cọc thì bắt buộc `refundAmount` (0 → số cọc còn giữ; thiếu → `ORDER_REFUND_AMOUNT_REQUIRED`, vượt → `ORDER_REFUND_EXCEEDS_DEPOSIT`); > 0 thì ghi `Payment { kind: REFUND, status: PAID, refundOfPaymentId }` (`refundMethod` mặc định = cách đã cọc), phần còn lại shop giữ; `paymentStatus` → `REFUNDED` / `PARTIALLY_REFUNDED` (hoàn 0 thì giữ nguyên). **YCSX** của các dòng: không đụng (hàng xưởng về thành tồn bán được), trả kèm `openProductionRequests` để người dùng tự xử lý. Trả về `{ order, refund: { held, refunded, kept } | null, openProductionRequests }`. Test: `test/order-cancel.e2e-spec.ts`. | A-5 · – |
 | `PATCH /orders/:id/status`, `POST /orders/:id/pay-offline` | như cũ | **POS bán tại quầy** – vẫn dùng, ngoài hành trình. | E-5 · E-6 |
@@ -402,7 +417,7 @@ Tenant trả tiền gói cho iKiot (`POST /webhook/sepay`, key dùng chung) khô
 ### Sổ doanh thu: nhật ký chỉ ghi thêm và hoá đơn chia giảm giá (2026-11-11, Phase 7)
 Không có route mới ở phase này (báo cáo đọc nhật ký là Phase 8). Thay đổi mà client thấy:
 - **Hoá đơn** (`GET /invoices`, `GET /invoices/:id`): mỗi dòng có thêm `discountAmount` (số, đồng: phần giảm giá cả đơn đã chia vào dòng, chỉ để hiển thị). `lines[].amount` nay là giá trị thực **sau** giảm giá cả đơn (trước đây là `lineTotal` trước phần giảm tay cả đơn). Đơn có phí ship thu của khách có thêm một dòng **"Phí vận chuyển"** (`orderItemId: null`, `quantity: 1`). Tổng hoá đơn = Σ `lines[].amount` đến từng đồng. Hoá đơn điều chỉnh (`ADJUSTMENT`) vẫn âm, tính theo lát giá trị luỹ kế của dòng nên nhiều lần trả cộng lại đúng giá trị dòng; không bao giờ hoàn dòng phí vận chuyển. Dòng `discountAmount` của hoá đơn điều chỉnh = 0.
-- **Nhật ký doanh thu** (bảng `sales_journal_entries`/`_lines`, chưa có route đọc): `SALE` một lần khi đơn `COMPLETED` (ngày = ngày `completedAt` giờ Việt Nam; hàng sau giảm giá, phí ship, giá vốn từ sổ lô); `RETURN` âm khi kiểm hàng trả hoặc đơn quầy trả (chỉ khi đã có `SALE`; không hoàn phí ship); `OTHER_INCOME` khi shop giữ tiền của đơn không thành (huỷ có giữ cọc; trả hàng trước hoàn thành mà không hoàn). Chỉ ghi thêm: kỳ đã qua không bao giờ đổi. Không backfill: dữ liệu cũ không có bút toán.
+- **Nhật ký doanh thu** (bảng `sales_journal_entries`/`_lines`, chưa có route đọc): `SALE` một lần lúc hàng tới tay khách (ngày = ngày `deliveredAt` giờ Việt Nam; từ 2026-12 không còn đợi `COMPLETED`, bản trước ghi theo `completedAt`; hàng sau giảm giá, phí ship, giá vốn từ sổ lô); `RETURN` âm khi kiểm hàng trả hoặc đơn quầy trả (chỉ khi đã có `SALE`; không hoàn phí ship); `OTHER_INCOME` khi shop giữ tiền của đơn không thành (huỷ có giữ cọc; trả hàng trước hoàn thành mà không hoàn). Chỉ ghi thêm: kỳ đã qua không bao giờ đổi. Không backfill: dữ liệu cũ không có bút toán.
 - Không đổi payload / mã lỗi nào khác.
 
 ## 3. Danh sách cần sản xuất, yêu cầu sản xuất & nhận hàng xưởng – Track B, D (D-4 hàng hỏng)
@@ -635,9 +650,11 @@ DeliverDto = {
 
 Kết quả `deliver` (trong một transaction; chốt 2026-10-06 – chỉ xử lý thu **đủ 100%**):
 
+Mọi nhánh dưới đây đều ghi `orders.delivered_at`, phát hành hoá đơn (`PENDING` → `ISSUED`) và ghi bút toán `SALE` ngay trong transaction `deliver`.
+
 | Điều kiện | Ghi `Payment` (E-5) | Đơn | `Payment.remittanceStatus` |
 |---|---|---|---|
-| `amountDue = 0` (đã cọc 100%) – `paymentMethod` phải `NONE` | – | `COMPLETED` | – |
+| `amountDue = 0` (đã cọc 100%) – `paymentMethod` phải `NONE` | – | `COMPLETED` (không còn tiền treo; `delivered_at` = `completed_at`) | – |
 | `BANK_TRANSFER_QR` | `BALANCE`, **`SEPAY`**, **`PENDING`**, `paymentReference` = mã `ORD…` mới, `collectedBy` = người bấm | **`RECEIVED`** – chờ webhook SePay báo tiền về | `NOT_APPLICABLE` |
 | `CASH` | `BALANCE`, `CASH`, `PAID`, `collectedBy` = người bấm; `paymentStatus` → `PAID` | `RECEIVED` | `PENDING` → chủ gọi `confirm-remittance` (A-10) |
 
@@ -726,7 +743,7 @@ Hoàn tiền khi kiểm hàng (`refund` trong body `inspect`, `refundSuggestion`
 Mọi route dưới `/stats`, quyền `reports:read` (không thêm quyền). Phạm vi chi nhánh như cũ (`stats-scope.ts`). **Tên route và tên trường cũ giữ nguyên; số liệu mới đọc từ `sales_journal_entries` / `cash_flows`, không từ `orders`.**
 
 ### Quy tắc số liệu
-- **Doanh thu = Σ `total_amount` của bút toán theo `business_date`** (ngày địa phương, `Asia/Ho_Chi_Minh`). SALE dương (ngày `completed_at`), RETURN âm ở **ngày trả hàng**, OTHER_INCOME dương (ngày huỷ / trả). Kỳ đã qua không bao giờ đổi số vì nhật ký không sửa, không ghi lùi ngày.
+- **Doanh thu = Σ `total_amount` của bút toán theo `business_date`** (ngày địa phương, `Asia/Ho_Chi_Minh`). SALE dương (ngày `delivered_at`: hàng tới tay khách; đơn quầy lấy ngày chốt đơn), RETURN âm ở **ngày trả hàng**, OTHER_INCOME dương (ngày huỷ / trả). Kỳ đã qua không bao giờ đổi số vì nhật ký không sửa, không ghi lùi ngày.
 - Bộ lọc `fromDate` / `toDate` được đổi sang **ngày địa phương** chứa nó (cả ngày đầu và ngày cuối). `previousPeriod` trong `/stats/overview` vẫn là cặp thời điểm như cũ; số kỳ trước tính trên cùng số ngày liền ngay trước (không chồng ngày).
 - `orderCount` = số bút toán **SALE** (hàng trả không phải đơn). `aov` = doanh thu ròng / `orderCount`.
 - Giá vốn thực = Σ `cogs_amount` (từ sổ kho lô; RETURN là số âm). Chi phí vận chuyển thực = Σ `shipping_cost` (= `Shipment.shippingCost`, ghi trên SALE). Phí sàn = Σ `channel_fee`.
@@ -789,7 +806,128 @@ Query: `branchId` (chỉ chủ shop; người gắn chi nhánh luôn bị thu v�
 - `journalCoverage.ordersWithoutJournal`: số đơn COMPLETED không có bút toán (đơn cũ trước migration).
 - Chưa có: giao dịch nền tảng (`platform_sepay_transactions`) không có route đọc; giao dịch SePay không có shop (`tenant_id` null) không hiện ở đây.
 
-## 5c. Công nợ NCC, lịch sử nhận tiền, lịch sử giá (Phase 9, 2026-11-11)
+## 5c. Công nợ khách hàng (2026-12-11)
+
+Chỉ áp cho đơn `paymentTerms = CREDIT` (§2). Đơn thường nợ luôn bằng 0, không vào sổ nợ.
+
+### Khái niệm và công thức
+- **Công nợ khách** = số tiền khách còn nợ sau khi hàng đã giao và có hoá đơn. Doanh thu ghi lúc giao theo hoá đơn, không phụ thuộc khách đã trả bao nhiêu; phần chưa trả là nợ.
+- **Nợ của một đơn** = doanh thu ròng của đơn (`SALE` + `RETURN` âm trong nhật ký doanh thu) − tiền thực nhận của đơn, không âm. Tiền thực nhận = Σ khoản `PAID` loại `FULL` / `DEPOSIT` / `BALANCE` / `DEBT` − `REFUND` − `CHANGE` (đúng `net` của `derivePaymentStatus`), gồm cả tiền shipper đang giữ. Tiền shipper giữ là tiền khách đã trả, không phải nợ.
+- Nợ chỉ phát sinh từ lúc giao (`CHARGE` ghi cùng lúc `SALE`, nên nợ tăng và doanh thu cùng kỳ). Trước khi giao đơn không có nợ dù chưa thu đủ.
+- **Thu nợ** là `Payment` loại mới `DEBT` (không dùng `BALANCE`) kèm `CashFlow` loại `ORDER_PAYMENT`.
+  - Vì sao: màn chi tiết đơn lấy khoản `BALANCE` mới nhất làm "tiền thu khi giao"; loại riêng tránh hiện nhầm và cho báo cáo tách riêng "thu nợ".
+- **Điều kiện**: quyền `orders:sell_on_credit`; chỉ đơn tạo tay (POS chưa bán nợ); khách thật, không phải `KH_VANGLAI`; hạn trả `debtDueDate` không bắt buộc. Hạn mức nợ (`customers.credit_limit`) chưa được kiểm, cột chỉ lưu sẵn.
+
+### Trường riêng và sổ phát sinh
+Trên đơn, cập nhật trong cùng transaction với từng sự kiện:
+
+| Cột (`orders`) | Nghĩa | Trả ra API |
+|---|---|---|
+| `payment_terms` | `NORMAL` \| `CREDIT` | `paymentTerms` |
+| `debt_due_date` | hạn trả (ngày), tuỳ chọn | `debtDueDate` |
+| `debt_amount` | nợ phát sinh lúc giao = doanh thu − tiền đã thu lúc đó | `debt.amount` |
+| `debt_paid` | đã thu nợ sau khi giao | `debt.paid` |
+| `debt_returned` | nợ giảm do trả hàng | `debt.returned` |
+| `debt_outstanding` | còn nợ | `debt.outstanding` |
+
+CHECK trong DB: `debt_outstanding = debt_amount − debt_paid − debt_returned`, cả bốn không âm. Trên khách: `customers.outstanding_debt` = Σ `debt_outstanding` các đơn của khách; `customers.credit_limit` chưa dùng.
+
+**Sổ `customer_debt_entries`** (chỉ ghi thêm, trigger chặn UPDATE như `supplier_debt_entries`): mỗi dòng có `entryType`, `amount` có dấu, `balanceAfter` (dư nợ khách sau dòng), `orderId`, `orderReturnId`, `branchId`, `paymentId`, `cashFlowId`, `referenceCode`, `note`, `createdBy`, `createdAt`.
+
+| `entryType` | Khi nào | `amount` |
+|---|---|---|
+| `CHARGE` | lúc giao đơn CREDIT còn thiếu tiền (cùng transaction với `SALE`) | dương = `debt_amount` |
+| `PAYMENT` | mỗi lần thu nợ vào một đơn (mỗi đơn một dòng, kèm `paymentId`, `cashFlowId`) | âm |
+| `RETURN` | kiểm hàng trả của đơn CREDIT còn nợ | âm = min(giá trị hàng trả, nợ còn lại của đơn) |
+| `OPENING`, `ADJUST` | chừa sẵn, chưa dùng | |
+
+**Vì sao cần cả sổ phát sinh, không chỉ trường riêng**: trường riêng chỉ cho số hiện tại. Tháng 2 mở báo cáo tháng 12, trường đã về 0 nhưng báo cáo vẫn phải ra "nợ cuối kỳ 31/12 = 200tr". Dựng lại từ đơn, thanh toán, trả hàng thì phần giảm do trả hàng là min(giá trị trả, nợ lúc đó), phụ thuộc thứ tự sự kiện nên dễ lệch. Sổ chỉ ghi thêm: báo cáo theo kỳ là một câu SQL, kỳ cũ không đổi, cùng mẫu với công nợ NCC. Trường riêng để đọc nhanh, lọc, hiển thị; sổ để báo cáo theo kỳ và đối chiếu; bất biến VĐ2 trong `test/helpers/money-invariants.ts` bắt hai bên khớp (đơn NORMAL không có nợ, nợ đơn = max(0, doanh thu ròng − thực nhận) = Σ sổ của đơn, nợ khách = Σ nợ đơn = Σ sổ, mỗi dòng `PAYMENT` có khoản `DEBT` cùng số tiền và cash flow `ORDER_PAYMENT`).
+
+### Thu nợ — `POST /customers/:id/debt-payments`
+Quyền `customers:collect_debt`; `@EmitsChange` resource `customers`, action `CUSTOMER_DEBT_PAID`.
+
+Body: `{ amount: int ≥ 1, method: 'CASH' | 'BANK_TRANSFER', orderId?: uuid, locationId?: uuid, note?: string (≤ 500) }`.
+
+Một transaction: nếu có `orderId` thì chỉ thu cho đơn đó, không thì **FIFO** theo đơn giao sớm nhất (`deliveredAt` tăng dần). Với mỗi đơn được phân bổ: khoá đơn, trừ `outstanding_debt` của khách có điều kiện (`outstanding_debt ≥ phần thu`), ghi `Payment { DEBT, PAID }` và `CashFlow ORDER_PAYMENT`, tăng `debt_paid` / giảm `debt_outstanding`, ghi dòng `PAYMENT`, đồng bộ `paymentStatus`, ghi sự kiện đơn `DEBT_PAID`. Sau commit báo chủ shop (trừ người vừa thu).
+
+Phản hồi: `{ customer: { id, outstandingDebt }, allocations: [{ orderId, code, amount, paymentId }] }`.
+
+- **Quỹ**: tiền mặt có `locationId` vào két địa điểm đó (người thu phải làm việc ở đó; không thì 404 `LOCATION_NOT_FOUND`), không có thì vào quỹ chủ; chuyển khoản vào ngân hàng. Cùng quy ước với trả NCC nên đối soát két không lệch.
+- **Lỗi**: `amount` lớn hơn tổng còn nợ (của khách hoặc của đơn được chọn), hoặc hai người thu cùng lúc và người thua thấy hết nợ → 400 `CUSTOMER_DEBT_PAYMENT_EXCEEDS_DEBT` kèm `max` (số còn nợ hiện tại). `orderId` không phải đơn CREDIT còn nợ của khách này → 409 `CUSTOMER_DEBT_ORDER_NOT_OWED`. Khách không có / đã xoá → 404 `CUSTOMER_NOT_FOUND`.
+- **Không nhận trả dư**: không phát sinh "tiền gửi của khách" ngoài phạm vi. FIFO vì thói quen trả nợ cũ trước, tuổi nợ đúng; vẫn chọn được một đơn.
+- Sau khi giao, tiền vào đơn CREDIT chỉ nên đi qua route này; QR / thanh toán `BALANCE` sau giao làm lệch bất biến VĐ2.
+
+### Đọc
+- `GET /customers/:id/debt-entries` (`customers:read`; query `page`, `limit`, `entryType` = CHARGE | PAYMENT | RETURN | OPENING | ADJUST): sổ nợ, mới nhất trước, `{ success, data, pagination, customer: { id, name, outstandingDebt, creditLimit } }`. Mỗi dòng như bảng trên, `amount` / `balanceAfter` đã quy ra đồng, `createdBy` = `{ id, phoneNumber, profile }` hoặc `null`.
+- `GET /customers/:id/debt-orders` (`customers:read`): mảng `[{ orderId, code, deliveredAt, debtDueDate, debtAmount, debtPaid, debtReturned, debtOutstanding, ageDays }]` các đơn còn nợ, giao sớm nhất trước (cũng là thứ tự FIFO); `ageDays` = số ngày từ lúc giao.
+- `GET /customers` thêm `outstandingDebt`, `creditLimit` mỗi khách; query `hasDebt=true` chỉ lấy khách còn nợ.
+- Xoá khách (một hoặc nhiều) còn nợ → 409 `CUSTOMER_HAS_DEBT`.
+
+### Trả hàng của đơn công nợ
+- **Trả hàng giảm nợ trước, dư mới hoàn.** Lúc kiểm hàng (`inspect`) `postReturn` ghi `RETURN` âm vào nhật ký doanh thu, rồi nợ giảm min(|giá trị hàng trả|, nợ còn lại của đơn): tăng `debt_returned`, giảm `debt_outstanding` và nợ khách, ghi dòng sổ `RETURN`.
+- **Chỉ hoàn phần khách trả dư**: `max(0, tiền thực nhận − doanh thu ròng)` (áp cho cả `refund` ở `inspect` và `POST /orders/:id/refund-excess`). Hoàn khi khách còn nợ thì shop vừa trả tiền vừa tăng nợ, vô lý và khó đối soát; chặn như vậy thì nợ không bao giờ âm.
+- `refundSuggestion` (ở `GET /order-returns/:id` khi `INSPECTING`) có thêm `debtOffset`:
+  ```
+  refundSuggestion = {
+    suggested,    // gợi ý điền sẵn = min(trần, giá trị hàng trả)
+    max,          // trần hoàn; đơn CREDIT = min(tiền đang giữ, phần trả dư)
+    debtOffset,   // phần hàng trả trừ vào nợ; đơn NORMAL = 0
+    goodsValue, shippingFee, received, refunded,
+  }
+  ```
+- Đơn CREDIT mà sau khi trừ nợ vẫn còn phần trả dư > 0 thì `inspect` không có `refund` → 400 `ORDER_RETURN_REFUND_REQUIRED` kèm `held` = số trả dư (gửi `refund.amount = 0` để giữ lại). Đơn thường giữ quy tắc cũ.
+- Ví dụ: hoá đơn 1 tỷ, cọc 800tr, nợ 200tr; trả hàng 100tr → nợ còn 100tr, gợi ý hoàn 0 (thực nhận 800tr < doanh thu ròng 900tr). Đơn 10tr, cọc 8tr, nợ 2tr; trả 5tr → nợ về 0 (giảm 2tr), thực nhận 8tr > doanh thu ròng 5tr nên gợi ý hoàn 3tr.
+
+### Phạm vi quyền
+- Chỉ người có `orders:sell_on_credit` tạo / chuyển đơn sang CREDIT. Chỉ người có `customers:collect_debt` thu nợ; xem sổ và đơn nợ cần `customers:read`. Cả hai quyền mới nằm trong `CATALOG` (`prisma/seed.ts`) và migration `INSERT ... ON CONFLICT DO NOTHING`.
+- Shipper không thu tiền đơn công nợ (§2); thu nợ là việc của cửa hàng, có chứng từ riêng.
+- Báo cáo nợ khách: người gắn chi nhánh chỉ thấy nợ phát sinh ở chi nhánh của mình (`branch_id` của dòng sổ, như phạm vi báo cáo doanh thu); chủ shop thấy tất cả và lọc được `branchId`.
+
+### Báo cáo công nợ (`reports:read`, controller riêng `/stats`)
+- `GET /stats/customer-debts`: query `fromDate`, `toDate` (không gửi thì 30 ngày gần nhất; ngày giờ VN), `branchId`, `search` (tên, SĐT, mã khách), `onlyActive` (bỏ khách cả bốn số bằng 0), `page` (1), `limit` (50, tối đa 200). Phản hồi `{ success, data, pagination, totals, period: { fromDate, toDate } }`; mỗi dòng `{ customerId, code, name, phone, opening, increase, decrease, closing }` sắp theo tên. `opening` = Σ sổ trước kỳ; `increase` = Σ dòng dương trong kỳ; `decrease` = −Σ dòng âm trong kỳ (số dương); `closing = opening + increase − decrease`. `totals` cộng trên mọi khách khớp bộ lọc, không chỉ trang hiện tại. Kỳ theo ngày giờ VN của `created_at` dòng sổ, kỳ đã qua không đổi số.
+- `GET /stats/supplier-debts`: cùng query / dạng (`supplierId` thay `customerId`, `code` = null, không lọc `branchId`), đọc `supplier_debt_entries`.
+- `GET /stats/export/debts?kind=CUSTOMER|SUPPLIER` (mặc định CUSTOMER): file Excel hai sheet "Tổng hợp công nợ" và "Chi tiết" (tối đa 20.000 dòng), cùng bộ lọc.
+- Ví dụ: đơn 1 tỷ cọc 800tr, giao 20/12 còn nợ 200tr, thu nợ 10/01. Tháng 12: nợ đầu 0, tăng 200tr, giảm 0, cuối 200tr. Tháng 1: đầu 200tr, giảm 200tr, cuối 0. Mở báo cáo tháng 12 vào tháng 2 vẫn ra cuối kỳ 200tr.
+
+### Mã lỗi mới (chỉ thêm, FE đã mirror)
+`ORDER_CREDIT_DENIED` (403), `ORDER_CREDIT_CUSTOMER_REQUIRED` (400), `ORDER_PAYMENT_TERMS_LOCKED` (409), `CUSTOMER_DEBT_PAYMENT_EXCEEDS_DEBT` (400, có `max`), `CUSTOMER_DEBT_ORDER_NOT_OWED` (409), `CUSTOMER_HAS_DEBT` (409). `CUSTOMER_CREDIT_LIMIT_EXCEEDED` đã khai báo nhưng chưa dùng.
+
+## 5d. Nhập – xuất – tồn theo kỳ và tồn tại ngày (2026-12-11)
+
+`GET /stats/inventory-movement` (`reports:read`; controller riêng, không có quyền mới). Đọc thẳng từ sổ kho theo lô (`inventory_transactions` nối `inventory_lots`), không có bảng mới.
+
+**Tham số**
+
+| Tham số | Nghĩa |
+|---|---|
+| `fromDate`, `toDate` | ngày giờ VN, tính cả ngày đầu và ngày cuối. **Bỏ `fromDate` = chế độ "Tồn tại ngày `toDate`"**; bỏ `toDate` = hôm nay. `fromDate` sau `toDate` → 400 `DATE_RANGE_INVALID` |
+| `branchId` / `warehouseId` | một nơi; không gửi = toàn cửa hàng. Người gắn chi nhánh / kho bị thu về nơi của mình |
+| `groupBy` | `ITEM` (mặc định, mỗi SKU một dòng) \| `ITEM_LOCATION` (mỗi SKU x nơi một dòng) |
+| `pool` | `SELLABLE` (mặc định, hàng bán được) \| `DAMAGED` (hàng hỏng) |
+| `search` | SKU, mã hàng hoặc tên |
+| `categoryId` | lọc theo nhóm hàng |
+| `onlyMoving` | `true` = chỉ hàng có phát sinh trong kỳ (chỉ có nghĩa khi có `fromDate`) |
+| `page` (1), `limit` (50, tối đa 200) | phân trang |
+
+`GET /stats/export/inventory-movement` nhận cùng bộ lọc (không phân trang, tối đa 20.000 dòng) và trả file Excel (`nhap-xuat-ton_<từ>_<đến>.xlsx` hoặc `ton-kho-tai-ngay_<ngày>.xlsx`).
+
+**Phản hồi**: `{ success, data, pagination, totals, period, ledgerStartsAt, ledgerIncomplete, inTransit }`.
+- `period = { mode: 'PERIOD' | 'AT_DATE', fromDate | null, toDate, pool, groupBy }`.
+- Mỗi dòng `data`: `productItemId, sku, productCode, productName` (+ `locationId, locationName, locationType` khi `ITEM_LOCATION`) và số liệu `QtyValue = { quantity, value }`:
+  - `PERIOD`: `opening`, `inbound` (`quantity`, `value`, `columns`), `outbound` (cùng dạng), `closing`. **`closing = opening + inbound − outbound`**, cả số lượng lẫn giá trị. Xuất ghi số dương (lượng đã ra).
+  - `AT_DATE`: chỉ có `closing`.
+- `totals` cùng dạng, cộng trên mọi dòng khớp bộ lọc (không chỉ trang hiện tại).
+- **Cột nhập / xuất** (`columns`):
+  - `SELLABLE` nhập: `supplier` (nhập NCC), `workshop` (nhận hàng xưởng), `transferIn` (chuyển đến), `customerReturn` (khách trả, huỷ xuất), `adjustSurplus` (kiểm kê thừa, tồn đầu nhập từ file), `other`. Xuất: `sale`, `transferOut`, `adjustShortage` (kiểm kê thiếu), `toDamaged` (chuyển sang hàng hỏng), `other`.
+  - `DAMAGED` nhập: `defect`, `returnDamaged`, `markedDamaged`, `other`. Xuất: `repaired`, `writeOff`, `other`.
+  - Dòng `TRANSFER_LOSS` (số lượng 0) và hàng `COMBO` / `SERVICE` không tính.
+- **Giá trị** = Σ số lượng x `unit_cost` của lô: giá vốn FIFO chính xác vì mỗi dòng sổ kho ứng với một lô. Tồn đầu kỳ = Σ mọi dòng sổ trước kỳ.
+- **`ledgerStartsAt`**: lúc có dòng sổ kho đầu tiên (sổ theo lô đủ từ migration lô `20261002120000`); `ledgerIncomplete = true` khi kỳ (hoặc ngày xem) nằm trước mốc đó hoặc chưa có dòng nào, tức số đầu kỳ có thể thiếu. FE phải hiện cảnh báo.
+- **`inTransit`** (chỉ khi xem toàn cửa hàng và `pool = SELLABLE`, còn lại `null`): `{ quantity, value, items: [{ productItemId, sku, productName, quantity, value }] }` = hàng của phiếu chuyển đã xuất đến `toDate` mà chưa có dòng nhận (`TRANSFER_IN`) hay thiếu (`TRANSFER_LOSS`) đến `toDate`. **Vì sao hiện riêng**: chuyển đi ghi lúc xuất, chuyển đến ghi lúc nhận, không có kho trung gian; cộng các nơi sẽ hụt đúng số hàng đang trên đường nên phải hiện riêng, không cộng vào tồn.
+- **Đối chiếu**: cuối kỳ của hôm nay = `inventories.stock` (tổng, hoặc theo nơi); giá trị = Σ số còn lại x giá vốn lô. `lockedStock` (hàng đã khoá cho đơn) nằm trong tồn, không có lịch sử riêng. Hàng đang chuyển không nằm trong `inventories.stock` của nơi nào.
+- Ví dụ (Sofa A, Kho tổng, tháng 12): đầu kỳ 10 x 5tr = 50tr; nhập NCC 5 x 6tr = 30tr; chuyển đi 3 và kiểm kê thiếu 1 và bán 4 (đều lô 5tr) = 15 + 5 + 20tr xuất; cuối kỳ 7 cái = 40tr (50 + 30 − 40).
+
+## 5e. Công nợ NCC, lịch sử nhận tiền, lịch sử giá (Phase 9, 2026-11-11)
 
 Ba lịch sử chỉ-ghi-thêm, đều phân trang `{ success, data, pagination }`, mới nhất trước (`createdAt` giảm dần). Người làm là `createdBy` / `changedBy` = `{ id, phoneNumber, profile }` hoặc `null` (hệ thống). Không có quyền mới.
 
