@@ -514,6 +514,13 @@ export class WarehouseLayoutsService {
             levelIndex: true,
           },
         });
+        if (dto.status === 'INACTIVE') {
+          // Ngừng dùng một ô còn hàng thì hàng nằm trong ô mà không ai cất / lấy được: bắt chuyển đi trước.
+          // Khoá dòng ô như cất hàng, nên một lần cất đang chạy hoặc đến sau thấy kết quả của nhau.
+          const ids = await this.subtree(tx, tenantId, node.locationId, nodeId);
+          await tx.$queryRaw`SELECT id FROM storage_nodes WHERE id = ANY(${ids}::text[]) ORDER BY id FOR UPDATE`;
+          await this.assertEmpty(tx, tenantId, ids);
+        }
         // So với giá trị đang lưu: client gửi lại đúng số cũ thì không tính là sửa.
         const changes = (key: GeomKey) =>
           dto[key] !== undefined && dto[key] !== current[key];

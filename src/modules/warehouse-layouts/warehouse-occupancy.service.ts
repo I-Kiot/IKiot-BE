@@ -14,8 +14,14 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { canActAt } from '../../common/utils/location-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UpsertPlacementDto } from './dto/placement.dto';
+import { assertActiveNodeTree } from './storage-node-guards';
 
 const DELETED = 'DELETED';
+
+/** Thoát ký tự đại diện của LIKE (`\\`, `%`, `_`) để chữ tìm được hiểu nguyên văn. */
+function escapeLike(text: string) {
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
 /** Trần số kết quả mỗi loại (chiếc / nơi để hàng) của một lần tìm. */
 const SEARCH_LIMIT = 200;
 
@@ -174,7 +180,9 @@ export class WarehouseOccupancyService {
     await this.assertLocation(user, tenantId, locationId);
     const q = rawQuery.trim();
     if (!q) return { matches: [] };
-    const contains = { contains: q, mode: 'insensitive' as const };
+    // Prisma không thoát % và _ trong contains / startsWith: gõ «%» khớp mọi hàng. Thoát để coi là chữ thường.
+    const literal = escapeLike(q);
+    const contains = { contains: literal, mode: 'insensitive' as const };
     const itemMatch: Prisma.ProductItemWhereInput = {
       OR: [
         { sku: contains },
@@ -190,8 +198,10 @@ export class WarehouseOccupancyService {
           status: 'IN_STOCK',
           storageNodeId: { not: null },
           OR: [
-            { serialCode: { startsWith: q, mode: 'insensitive' } },
-            { manufacturerSerial: { startsWith: q, mode: 'insensitive' } },
+            { serialCode: { startsWith: literal, mode: 'insensitive' } },
+            {
+              manufacturerSerial: { startsWith: literal, mode: 'insensitive' },
+            },
             { productItem: itemMatch },
           ],
         },
@@ -301,7 +311,8 @@ export class WarehouseOccupancyService {
       });
     }
     const placement = await this.prisma.$transaction(async (tx) => {
-      await this.lockNode(tx, nodeId);
+      // Ô ngừng dùng hoặc nằm dưới kệ / khu ngừng dùng không nhận thêm hàng.
+      await assertActiveNodeTree(tx, tenantId, node.locationId, node.id);
       if (dto.isDefault === true) {
         await tx.skuPlacement.updateMany({
           where: {

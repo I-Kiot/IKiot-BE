@@ -26,6 +26,7 @@ describe('Stock units – putaway and move between bins', () => {
     bin1: randomUUID(), // sức chứa 2
     bin2: randomUUID(), // không giới hạn
     rack: randomUUID(),
+    rackBin: randomUUID(), // ô con của kệ
     binB: randomUUID(), // ở kho B
     off: randomUUID(), // INACTIVE
     binDeclared: randomUUID(), // sức chứa 2, có «Hàng hay để ở đây»
@@ -96,6 +97,7 @@ describe('Stock units – putaway and move between bins', () => {
     await mkNode(node.bin1, locA, 'BIN', { capacity: 2 });
     await mkNode(node.bin2, locA, 'BIN');
     await mkNode(node.rack, locA, 'RACK');
+    await mkNode(node.rackBin, locA, 'BIN', { parentId: node.rack });
     await mkNode(node.binB, locB, 'BIN');
     await mkNode(node.off, locA, 'BIN', { status: 'INACTIVE' });
     await prisma.product.create({
@@ -209,6 +211,19 @@ describe('Stock units – putaway and move between bins', () => {
       mv({ serials: ['MV-01-U3'], toStorageNodeId: node.off }),
     ).rejects.toMatchObject({
       response: { code: ErrorCode.STORAGE_NODE_NOT_HOLDING },
+    });
+    await prisma.storageNode.update({
+      where: { id: node.rack },
+      data: { status: 'INACTIVE' },
+    });
+    await expect(
+      mv({ serials: ['MV-01-U3'], toStorageNodeId: node.rackBin }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_NOT_HOLDING },
+    });
+    await prisma.storageNode.update({
+      where: { id: node.rack },
+      data: { status: 'ACTIVE' },
     });
     await expect(
       mv({ serials: ['MV-01-U3'], toStorageNodeId: randomUUID() }),

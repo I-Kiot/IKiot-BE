@@ -731,6 +731,20 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     ).rejects.toMatchObject({
       response: { code: ErrorCode.STORAGE_NODE_NOT_HOLDING },
     });
+    const rackBin = rack.children.find((n) => n.type === 'BIN')!;
+    await service.updateNode(owner, tenantId, rack.rack.id, {
+      status: 'INACTIVE',
+    });
+    await expect(
+      occ.upsertPlacement(owner, tenantId, rackBin.id, itemA, {
+        quantity: 1,
+      }),
+    ).rejects.toMatchObject({
+      response: { code: ErrorCode.STORAGE_NODE_NOT_HOLDING },
+    });
+    await service.updateNode(owner, tenantId, rack.rack.id, {
+      status: 'ACTIVE',
+    });
     const p1 = await occ.upsertPlacement(owner, tenantId, zone1.id, itemA, {
       quantity: 3,
       isDefault: true,

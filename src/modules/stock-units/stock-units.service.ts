@@ -23,6 +23,7 @@ import { canActAt } from '../../common/utils/location-access';
 import { paginate, skipFor } from '../../common/utils/pagination';
 import { personName } from '../../common/utils/user-profile';
 import { PrismaService } from '../../prisma/prisma.service';
+import { assertActiveNodeTree } from '../warehouse-layouts/storage-node-guards';
 import { MoveUnitsDto } from './dto/move-units.dto';
 import { QueryStockUnitsDto } from './dto/query-stock-units.dto';
 import { StockUnitLedger } from './stock-unit-ledger.service';
@@ -338,8 +339,7 @@ export class StockUnitsService {
         >(Prisma.sql`
           SELECT id, code, type, status, location_id, capacity
           FROM storage_nodes
-          WHERE id = ${target} AND tenant_id = ${tenantId}
-          FOR UPDATE`);
+          WHERE id = ${target} AND tenant_id = ${tenantId}`);
         const node = nodes[0];
         if (!node || node.status === 'DELETED') {
           throw new NotFoundException({
@@ -359,12 +359,7 @@ export class StockUnitsService {
             message: `A ${node.type} cannot hold units`,
           });
         }
-        if (node.status !== 'ACTIVE') {
-          throw new ConflictException({
-            code: ErrorCode.STORAGE_NODE_NOT_HOLDING,
-            message: 'The storage node is not active',
-          });
-        }
+        await assertActiveNodeTree(tx, tenantId, locationId, node.id);
         toCode = node.code;
         const incoming = rows.filter((r) => r.storage_node_id !== target);
         if (
