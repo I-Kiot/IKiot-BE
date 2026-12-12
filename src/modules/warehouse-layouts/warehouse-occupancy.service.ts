@@ -16,6 +16,11 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { UpsertPlacementDto } from './dto/placement.dto';
 
 const DELETED = 'DELETED';
+
+/** Thoát ký tự đại diện của LIKE (`\\`, `%`, `_`) để chữ tìm được hiểu nguyên văn. */
+function escapeLike(text: string) {
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
 /** Trần số kết quả mỗi loại (chiếc / nơi để hàng) của một lần tìm. */
 const SEARCH_LIMIT = 200;
 
@@ -174,7 +179,9 @@ export class WarehouseOccupancyService {
     await this.assertLocation(user, tenantId, locationId);
     const q = rawQuery.trim();
     if (!q) return { matches: [] };
-    const contains = { contains: q, mode: 'insensitive' as const };
+    // Prisma không thoát % và _ trong contains / startsWith: gõ «%» khớp mọi hàng. Thoát để coi là chữ thường.
+    const literal = escapeLike(q);
+    const contains = { contains: literal, mode: 'insensitive' as const };
     const itemMatch: Prisma.ProductItemWhereInput = {
       OR: [
         { sku: contains },
@@ -190,8 +197,10 @@ export class WarehouseOccupancyService {
           status: 'IN_STOCK',
           storageNodeId: { not: null },
           OR: [
-            { serialCode: { startsWith: q, mode: 'insensitive' } },
-            { manufacturerSerial: { startsWith: q, mode: 'insensitive' } },
+            { serialCode: { startsWith: literal, mode: 'insensitive' } },
+            {
+              manufacturerSerial: { startsWith: literal, mode: 'insensitive' },
+            },
             { productItem: itemMatch },
           ],
         },
@@ -301,7 +310,8 @@ export class WarehouseOccupancyService {
       });
     }
     const placement = await this.prisma.$transaction(async (tx) => {
-      await this.lockNode(tx, nodeId);
+      // Ô ngừng dùng hoặc nằm dưới kệ / khu ngừng dùng không nhận thêm hàng.
+      await this.assertActiveNodeTree(tx, tenantId, node.locationId, node.id);
       if (dto.isDefault === true) {
         await tx.skuPlacement.updateMany({
           where: {
@@ -371,6 +381,41 @@ export class WarehouseOccupancyService {
    */
   private async lockNode(tx: Prisma.TransactionClient, nodeId: string) {
     await tx.$queryRaw`SELECT id FROM storage_nodes WHERE id = ${nodeId} FOR UPDATE`;
+  }
+
+  /** Không ghi được vào ô nếu chính nó hoặc một kệ / khu cha đã ngừng dùng. */
+  private async assertActiveNodeTree(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    locationId: string,
+    nodeId: string,
+  ) {
+    const rows = await tx.storageNode.findMany({
+      where: { tenantId, locationId },
+      select: { id: true, parentId: true, status: true },
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let current = byId.get(nodeId);
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      chain.push(current.id);
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+
+    const lockIds = [...chain].sort();
+    await tx.$queryRaw`SELECT id FROM storage_nodes WHERE id = ANY(${lockIds}::text[]) ORDER BY id FOR UPDATE`;
+    const locked = await tx.storageNode.findMany({
+      where: { id: { in: chain }, tenantId, locationId },
+      select: { status: true },
+    });
+    if (locked.some((row) => row.status !== 'ACTIVE')) {
+      throw new ConflictException({
+        code: ErrorCode.STORAGE_NODE_NOT_HOLDING,
+        message: 'The storage node or one of its parents is not active',
+      });
+    }
   }
 
   /** Chỉ loại chứa hàng (BIN / FLOOR_ZONE / DISPLAY_ZONE) mới có nơi để hàng. */
