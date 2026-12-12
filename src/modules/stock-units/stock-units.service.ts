@@ -372,6 +372,7 @@ export class StockUnitsService {
           incoming.length > 0 &&
           !dto.allowOverCapacity
         ) {
+          // Chiếc đang ở trong ô
           const current = await tx.stockUnit.count({
             where: {
               tenantId,
@@ -379,14 +380,23 @@ export class StockUnitsService {
               status: UnitStatus.IN_STOCK,
             },
           });
-          if (current + incoming.length > node.capacity) {
+          // Hàng đã ghi sẵn ở «Hàng hay để ở đây» (không quét từng chiếc) cũng chiếm chỗ, cùng cách tính độ đầy của sơ đồ.
+          // Ô đã bị khoá FOR UPDATE ở trên, và sửa / xoá ghi sẵn cũng khoá ô, nên số đọc ở đây không bị đổi giữa chừng.
+          const declaredSum = await tx.skuPlacement.aggregate({
+            where: { tenantId, storageNodeId: target },
+            _sum: { quantity: true },
+          });
+          const declared = declaredSum._sum.quantity ?? 0;
+          const used = current + declared;
+          if (used + incoming.length > node.capacity) {
             throw new ConflictException({
               code: ErrorCode.STORAGE_NODE_FULL,
               message: `Storage node ${node.code} is full`,
               details: {
                 capacity: node.capacity,
                 current,
-                free: Math.max(0, node.capacity - current),
+                declared,
+                free: Math.max(0, node.capacity - used),
                 requested: incoming.length,
               },
             });

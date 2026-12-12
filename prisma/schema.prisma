@@ -929,6 +929,8 @@ model StorageNode {
   stockUnitEventsFrom StockUnitEvent[] @relation("StockUnitEventFromNode")
   stockUnitEventsTo   StockUnitEvent[] @relation("StockUnitEventToNode")
 
+  // Ngoài unique này còn index `storage_nodes_location_id_lower_code_key` trên (location_id, lower(code)), tạo bằng SQL tay
+  // (migration 20261212100000) để chặn trùng mã bỏ qua hoa/thường. Prisma không mô tả được nên đừng để migrate dev DROP nó.
   @@unique([locationId, code])
   @@index([tenantId, locationId, type])
   @@index([templateId])

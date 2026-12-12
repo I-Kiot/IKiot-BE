@@ -301,6 +301,7 @@ export class WarehouseOccupancyService {
       });
     }
     const placement = await this.prisma.$transaction(async (tx) => {
+      await this.lockNode(tx, nodeId);
       if (dto.isDefault === true) {
         await tx.skuPlacement.updateMany({
           where: {
@@ -349,8 +350,11 @@ export class WarehouseOccupancyService {
     productItemId: string,
   ) {
     await this.loadNode(user, tenantId, nodeId);
-    const { count } = await this.prisma.skuPlacement.deleteMany({
-      where: { tenantId, storageNodeId: nodeId, productItemId },
+    const { count } = await this.prisma.$transaction(async (tx) => {
+      await this.lockNode(tx, nodeId);
+      return tx.skuPlacement.deleteMany({
+        where: { tenantId, storageNodeId: nodeId, productItemId },
+      });
     });
     if (count === 0) {
       throw new NotFoundException({
@@ -359,6 +363,14 @@ export class WarehouseOccupancyService {
       });
     }
     return { nodeId, productItemId };
+  }
+
+  /**
+   * Khoá dòng ô (FOR UPDATE) trong transaction: cất hàng cũng khoá ô này trước khi kiểm sức chứa,
+   * nên sửa / xoá «Hàng hay để ở đây» và cất hàng vào cùng ô chạy lần lượt, không đọc số ghi sẵn cũ.
+   */
+  private async lockNode(tx: Prisma.TransactionClient, nodeId: string) {
+    await tx.$queryRaw`SELECT id FROM storage_nodes WHERE id = ${nodeId} FOR UPDATE`;
   }
 
   /** Chỉ loại chứa hàng (BIN / FLOOR_ZONE / DISPLAY_ZONE) mới có nơi để hàng. */
