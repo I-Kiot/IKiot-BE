@@ -23,6 +23,7 @@ import { canActAt } from '../../common/utils/location-access';
 import { paginate, skipFor } from '../../common/utils/pagination';
 import { personName } from '../../common/utils/user-profile';
 import { PrismaService } from '../../prisma/prisma.service';
+import { assertActiveNodeTree } from '../warehouse-layouts/storage-node-guards';
 import { MoveUnitsDto } from './dto/move-units.dto';
 import { QueryStockUnitsDto } from './dto/query-stock-units.dto';
 import { StockUnitLedger } from './stock-unit-ledger.service';
@@ -358,7 +359,7 @@ export class StockUnitsService {
             message: `A ${node.type} cannot hold units`,
           });
         }
-        await this.assertActiveNodeTree(tx, tenantId, locationId, node.id);
+        await assertActiveNodeTree(tx, tenantId, locationId, node.id);
         toCode = node.code;
         const incoming = rows.filter((r) => r.storage_node_id !== target);
         if (
@@ -542,42 +543,6 @@ export class StockUnitsService {
       out.set(`STOCK_MOVEMENT:${id}`, `#${id.slice(-6).toUpperCase()}`);
     }
     return out;
-  }
-
-  /** Không cất được vào ô nếu chính nó hoặc một kệ / khu cha đã ngừng dùng. */
-  private async assertActiveNodeTree(
-    tx: Prisma.TransactionClient,
-    tenantId: string,
-    locationId: string,
-    nodeId: string,
-  ) {
-    const rows = await tx.storageNode.findMany({
-      where: { tenantId, locationId },
-      select: { id: true, parentId: true, status: true },
-    });
-    const byId = new Map(rows.map((row) => [row.id, row]));
-    const chain: string[] = [];
-    const seen = new Set<string>();
-    let current = byId.get(nodeId);
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id);
-      chain.push(current.id);
-      current = current.parentId ? byId.get(current.parentId) : undefined;
-    }
-
-    // Khoá cả đường đi theo cùng thứ tự để một lần ngừng kệ không chạy đua với lần cất vào ô con.
-    const lockIds = [...chain].sort();
-    await tx.$queryRaw`SELECT id FROM storage_nodes WHERE id = ANY(${lockIds}::text[]) ORDER BY id FOR UPDATE`;
-    const locked = await tx.storageNode.findMany({
-      where: { id: { in: chain }, tenantId, locationId },
-      select: { status: true },
-    });
-    if (locked.some((row) => row.status !== 'ACTIVE')) {
-      throw new ConflictException({
-        code: ErrorCode.STORAGE_NODE_NOT_HOLDING,
-        message: 'The storage node or one of its parents is not active',
-      });
-    }
   }
 
   /** Bật / tắt theo dõi từng chiếc; bật thì sinh chiếc đầu kỳ cho mọi lô còn hàng. */
