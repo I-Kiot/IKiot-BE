@@ -28,6 +28,7 @@ describe('Stock units – putaway and move between bins', () => {
     rack: randomUUID(),
     binB: randomUUID(), // ở kho B
     off: randomUUID(), // INACTIVE
+    binDeclared: randomUUID(), // sức chứa 2, có «Hàng hay để ở đây»
   };
 
   const owner = {
@@ -134,6 +135,7 @@ describe('Stock units – putaway and move between bins', () => {
       .deleteMany({ where: { tenantId } })
       .catch(() => undefined);
     await prisma.stockUnit.deleteMany({ where: { tenantId } });
+    await prisma.skuPlacement.deleteMany({ where: { tenantId } });
     await prisma.inventoryLot.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
@@ -239,6 +241,45 @@ describe('Stock units – putaway and move between bins', () => {
     });
     expect(over.moved).toBe(1);
     expect((await list({ storageNodeId: node.bin1 })).pagination.total).toBe(3);
+  });
+
+  it('counts declared «Hàng hay để ở đây» quantity as used space', async () => {
+    // binDeclared: sức chứa 2, đã ghi sẵn 2 → hết chỗ dù chưa có chiếc nào
+    await mkNode(node.binDeclared, locA, 'BIN', { capacity: 2 });
+    await prisma.skuPlacement.create({
+      data: {
+        tenantId,
+        storageNodeId: node.binDeclared,
+        productItemId: item,
+        quantity: 2,
+      },
+    });
+    await expect(
+      mv({ serials: ['MV-01-U1'], toStorageNodeId: node.binDeclared }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: {
+        code: ErrorCode.STORAGE_NODE_FULL,
+        details: {
+          capacity: 2,
+          current: 0,
+          declared: 2,
+          free: 0,
+          requested: 1,
+        },
+      },
+    });
+
+    // Ghi sẵn còn 1 → 1 + 1 chiếc = 2, vừa đủ
+    await prisma.skuPlacement.updateMany({
+      where: { tenantId, storageNodeId: node.binDeclared },
+      data: { quantity: 1 },
+    });
+    const ok = await mv({
+      serials: ['MV-01-U1'],
+      toStorageNodeId: node.binDeclared,
+    });
+    expect(ok.moved).toBe(1);
   });
 
   it('refuses units that are not IN_STOCK, missing, duplicated or mixed across locations', async () => {
