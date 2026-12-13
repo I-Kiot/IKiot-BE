@@ -736,6 +736,10 @@ export class WarehouseLayoutsService {
     const node = await this.loadNode(user, tenantId, nodeId);
     const deleted = await this.prisma.$transaction(async (tx) => {
       const subtree = await this.subtree(tx, tenantId, node.locationId, nodeId);
+      // Khoá cả cây con TRƯỚC khi đếm hàng: lần cất hàng đang chạy (đã khoá ô) phải xong rồi mới đếm,
+      // nếu không sẽ đếm ra 0 rồi xoá luôn ô vừa được cất hàng vào (WL-14).
+      await this.lockNodes(tx, subtree);
+      await this.assertNotDeleted(tx, nodeId);
       await this.assertEmpty(tx, tenantId, subtree);
       await this.softDelete(tx, subtree);
       return subtree.length;
@@ -1009,6 +1013,30 @@ export class WarehouseLayoutsService {
     const out = [rootId];
     for (let i = 0; i < out.length; i++) out.push(...(kids.get(out[i]) ?? []));
     return out;
+  }
+
+  /**
+   * Khoá các vị trí bằng MỘT câu, theo thứ tự id tăng dần — cùng thứ tự với lúc cất hàng
+   * (assertActiveNodeTree) để xoá kệ và cất vào ô của kệ đó cùng lúc không bị deadlock.
+   */
+  private async lockNodes(tx: Db, ids: string[]) {
+    const sortedIds = [...ids].sort();
+    await tx.$queryRaw`SELECT id FROM storage_nodes
+      WHERE id = ANY(${sortedIds}::text[]) ORDER BY id FOR UPDATE`;
+  }
+
+  /** Đọc lại sau khi khoá: người khác vừa xoá vị trí này rồi thì 404, không xoá lần hai. */
+  private async assertNotDeleted(tx: Db, nodeId: string) {
+    const current = await tx.storageNode.findUnique({
+      where: { id: nodeId },
+      select: { status: true },
+    });
+    if (!current || current.status === DELETED) {
+      throw new NotFoundException({
+        code: ErrorCode.STORAGE_NODE_NOT_FOUND,
+        message: 'Storage node not found',
+      });
+    }
   }
 
   /** Còn chiếc hoặc placement trong các vị trí này thì 409. */
