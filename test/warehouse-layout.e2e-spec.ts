@@ -796,6 +796,15 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     expect(byName.matches.filter((m) => m.kind === 'PLACEMENT')).toHaveLength(
       2,
     );
+    // WL-08: ghi sẵn chưa nhập số trả null (FE hiện "-"), có số thì trả đúng số
+    const zone1Placement = byName.matches.find(
+      (m) => m.kind === 'PLACEMENT' && m.nodeId === zone1.id,
+    );
+    const zone2Placement = byName.matches.find(
+      (m) => m.kind === 'PLACEMENT' && m.nodeId === zone2.id,
+    );
+    expect(zone1Placement?.quantity).toBe(4);
+    expect(zone2Placement?.quantity).toBeNull();
     const none = await occ.search(owner, tenantId, locA, 'khong-co-gi');
     expect(none.matches).toHaveLength(0);
 

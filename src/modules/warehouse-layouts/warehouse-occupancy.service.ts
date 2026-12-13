@@ -244,7 +244,8 @@ export class WarehouseOccupancyService {
           productItemId: p.productItem.id,
           sku: skuOf(p.productItem),
           productName: p.productItem.productName,
-          quantity: p.quantity ?? 0,
+          // Giữ null khi chưa ghi số để FE hiện "-", không đổi thành 0 (WL-08).
+          quantity: p.quantity,
         })),
       ],
     };
