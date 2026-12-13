@@ -5,6 +5,8 @@ import { PrismaModule } from './../src/prisma/prisma.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { StockUnitsService } from './../src/modules/stock-units/stock-units.service';
 import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
+import { WarehouseLayoutsService } from './../src/modules/warehouse-layouts/warehouse-layouts.service';
+import { RackTemplatesService } from './../src/modules/warehouse-layouts/rack-templates.service';
 import { QueryStockUnitsDto } from './../src/modules/stock-units/dto/query-stock-units.dto';
 import { MoveUnitsDto } from './../src/modules/stock-units/dto/move-units.dto';
 import { ErrorCode } from './../src/common/errors/error-codes';
@@ -15,6 +17,7 @@ import { stockUnitViolations } from './helpers/stock-unit-invariants';
 describe('Stock units – putaway and move between bins', () => {
   let prisma: PrismaService;
   let service: StockUnitsService;
+  let layouts: WarehouseLayoutsService;
 
   const tenantId = randomUUID();
   const userId = randomUUID();
@@ -73,11 +76,17 @@ describe('Stock units – putaway and move between bins', () => {
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [PrismaModule],
-      providers: [StockUnitsService, StockUnitLedger],
+      providers: [
+        StockUnitsService,
+        StockUnitLedger,
+        WarehouseLayoutsService,
+        RackTemplatesService,
+      ],
     }).compile();
     await moduleRef.init();
     prisma = moduleRef.get(PrismaService);
     service = moduleRef.get(StockUnitsService);
+    layouts = moduleRef.get(WarehouseLayoutsService);
 
     await prisma.tenant.create({ data: { id: tenantId, name: 'move-e2e' } });
     await prisma.user.create({
@@ -336,6 +345,45 @@ describe('Stock units – putaway and move between bins', () => {
       status: 403,
       response: { code: ErrorCode.STORAGE_LAYOUT_LOCATION_DENIED },
     });
+  });
+
+  // WL-14: một người cất hàng vào ô, người kia xoá đúng ô đó cùng lúc → chỉ một bên được thành công
+  it('lets only one of a concurrent putaway and delete of the same node succeed', async () => {
+    const unit = await prisma.stockUnit.findFirstOrThrow({
+      where: { tenantId, locationId: locA, status: 'IN_STOCK' },
+      select: { id: true, storageNodeId: true },
+    });
+    const ROUNDS = 25;
+    for (let round = 0; round < ROUNDS; round++) {
+      const binId = randomUUID();
+      await mkNode(binId, locA, 'BIN');
+
+      const [putaway, removal] = await Promise.allSettled([
+        mv({ unitIds: [unit.id], toStorageNodeId: binId }),
+        layouts.deleteNode(owner, tenantId, binId),
+      ]);
+      const succeeded = [putaway, removal].filter(
+        (result) => result.status === 'fulfilled',
+      );
+      expect(succeeded).toHaveLength(1);
+
+      // Không bao giờ để lại hàng trong một ô đã xoá
+      const bin = await prisma.storageNode.findUniqueOrThrow({
+        where: { id: binId },
+        select: { status: true },
+      });
+      const unitsInBin = await prisma.stockUnit.count({
+        where: { tenantId, storageNodeId: binId },
+      });
+      if (bin.status === 'DELETED') {
+        expect(unitsInBin).toBe(0);
+      }
+
+      // Trả chiếc về ô cũ cho vòng sau
+      if (putaway.status === 'fulfilled') {
+        await mv({ unitIds: [unit.id], toStorageNodeId: unit.storageNodeId });
+      }
+    }
   });
 
   it('keeps the ledger invariants', async () => {
