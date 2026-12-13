@@ -4,6 +4,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsUrl,
   ArrayMaxSize,
   IsIn,
@@ -11,6 +12,7 @@ import {
   IsISO8601,
   IsNumber,
   IsOptional,
+  MaxLength,
   IsString,
   IsUUID,
   Matches,
@@ -50,9 +52,26 @@ export class ProductionRequestLineDto {
   @IsUUID()
   orderItemId?: string;
 
+  /** Chỉ dùng khi thêm một dòng (`POST /:id/items`); khi tạo / sửa cả YCSX thì gửi cờ ở cấp YCSX. */
+  @IsOptional()
+  @IsBoolean()
+  confirmOverOrder?: boolean;
+
   @IsOptional()
   @IsString()
   note?: string;
+
+  /** Tên phiên bản đặt cho SKU mới khi đổi thuộc tính; chỉ dùng lúc tạo SKU mới, bỏ trống thì dùng tên SKU gốc. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  variantName?: string;
+
+  /** SKU đặt cho SKU mới; bỏ trống thì tự sinh. Chỉ dùng lúc tạo SKU mới. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  variantSku?: string;
 
   /** Giá trị thuộc tính khác SKU gốc; không dùng cho dòng làm cho đơn. */
   @IsOptional()
@@ -97,6 +116,14 @@ export class CreateProductionRequestDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  /**
+   * Người dùng đã xem cảnh báo và vẫn muốn đặt nhiều hơn phần còn thiếu của dòng đơn (làm theo lô cho đỡ công
+   * làm và vận chuyển). Không gửi thì đặt vượt bị từ chối 409 `PRODUCTION_EXCEEDS_ORDER_SHORTAGE`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirmOverOrder?: boolean;
 
   @IsArray()
   @ArrayNotEmpty({ message: 'Yêu cầu sản xuất phải có ít nhất một mặt hàng' })

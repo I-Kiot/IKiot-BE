@@ -328,7 +328,9 @@ export class ProductionRequestService {
       user,
       tenantId,
       dto.items,
-      await this.prepareLines(tenantId, dto.items),
+      await this.prepareLines(tenantId, dto.items, new Set(), undefined, {
+        allowOverOrder: dto.confirmOverOrder === true,
+      }),
     );
 
     const data = {
@@ -397,6 +399,7 @@ export class ProductionRequestService {
             dto.items,
             skusAlreadyOnRequest,
             id,
+            { allowOverOrder: dto.confirmOverOrder === true },
           ),
         )
       : null;
@@ -442,7 +445,9 @@ export class ProductionRequestService {
       user,
       tenantId,
       [dto],
-      await this.prepareLines(tenantId, [dto]),
+      await this.prepareLines(tenantId, [dto], new Set(), undefined, {
+        allowOverOrder: dto.confirmOverOrder === true,
+      }),
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -1045,6 +1050,7 @@ export class ProductionRequestService {
     skusAlreadyOnRequest: ReadonlySet<string> = new Set(),
     /** Bỏ các dòng hiện có của YCSX đang sửa. */
     excludeRequestId?: string,
+    options: { allowOverOrder?: boolean } = {},
   ): Promise<PreparedLine[]> {
     if (lines.length === 0) {
       throw new BadRequestException({
@@ -1166,6 +1172,7 @@ export class ProductionRequestService {
       prepared,
       orderItems,
       excludeRequestId,
+      options.allowOverOrder === true,
     );
     return prepared;
   }
@@ -1176,6 +1183,8 @@ export class ProductionRequestService {
     prepared: PreparedLine[],
     orderItems: OrderItemForGuard[],
     excludeRequestId?: string,
+    /** Người dùng đã xác nhận đặt dư: vẫn tính, nhưng không chặn (xưởng làm theo lô cho đỡ công và vận chuyển). */
+    allowOverOrder = false,
   ) {
     if (orderItems.length === 0) return;
     const byOrder = new Map<
@@ -1208,7 +1217,7 @@ export class ProductionRequestService {
       state,
     );
     const excess = productionExcessOf(prepared, lines);
-    if (!excess) return;
+    if (!excess || allowOverOrder) return;
     const row = orderItems.find((r) => r.id === excess.orderItemId)!;
     const line = lines.get(excess.orderItemId)!;
     const coveredBy = [
@@ -1253,6 +1262,8 @@ export class ProductionRequestService {
         line.productItemId,
         changes,
         line.retailPrice,
+        line.variantName,
+        line.variantSku,
       );
       result.push({
         ...prepared[index],
