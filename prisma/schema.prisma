@@ -2515,9 +2515,11 @@ model StockUnit {
   tenant             Tenant       @relation(fields: [tenantId], references: [id])
   productItemId      String       @map("product_item_id")
   productItem        ProductItem  @relation(fields: [productItemId], references: [id])
-  serialCode         String       @map("serial_code") // <SKU>-U<stt>, vd. SP000009-U123; in QR; không đổi khi đổi SKU
+  // GENERATED: <SKU>-U<stt>, vd. SP000009-U123. MANUFACTURER: serial thật của hãng, nhập tay hoặc quét lúc nhập hàng.
+  // Mã in QR; không đổi khi đổi SKU. Index (tenant_id, lower(serial_code)) chỉ có trong SQL.
+  serialCode         String       @map("serial_code")
+  serialSource       String       @default("GENERATED") @map("serial_source") // GENERATED | MANUFACTURER
   unitNo             Int          @map("unit_no") // stt trong SKU, dùng để sắp xếp
-  manufacturerSerial String?      @map("manufacturer_serial")
   lotId              String       @map("lot_id") // lô hiện tại (SOLD/LOST: lô đã rời)
   lot                InventoryLot @relation(fields: [lotId], references: [id])
   locationId         String?      @map("location_id") // null khi IN_TRANSIT / SOLD / WRITTEN_OFF / LOST
@@ -2544,7 +2546,6 @@ model StockUnit {
   @@index([lotId, status])
   @@index([tenantId, locationId, storageNodeId])
   @@index([orderItemId])
-  @@index([tenantId, manufacturerSerial])
   @@map("stock_units")
 }
 
@@ -2556,7 +2557,7 @@ model StockUnitEvent {
   unitId            String       @map("unit_id")
   unit              StockUnit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
   // RECEIVE | OPENING | PUTAWAY | MOVE_BIN | TRANSFER_OUT | TRANSFER_IN | TRANSFER_CANCELLED | TRANSFER_LOSS
-  // | PACK | UNPACK | SHIP | SALE_REVERSAL | RETURN | MARK_DAMAGED | REPAIR | WRITE_OFF | COUNT_FOUND | COUNT_MISSING
+  // | PACK | UNPACK | SHIP | SALE_REVERSAL | RETURN | MARK_DAMAGED | REPAIR | WRITE_OFF | COUNT_FOUND | COUNT_MISSING | SERIAL_CORRECTED
   type              String
   fromStatus        String?      @map("from_status")
   toStatus          String       @map("to_status")

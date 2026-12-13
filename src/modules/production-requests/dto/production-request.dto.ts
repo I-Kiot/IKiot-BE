@@ -170,6 +170,15 @@ export class ReceiveProductionLineDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0, { message: 'Giá xưởng không được âm' })
   unitCost?: number;
+
+  /**
+   * SKU theo dõi từng chiếc: serial thật của hãng cho các chiếc về lần này (danh sách hoặc quét từng cái).
+   * Gán cho hàng đạt trước, rồi tới hàng lỗi; ít hơn số về thì các chiếc còn lại tự sinh mã, nhiều hơn là lỗi.
+   */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  manufacturerSerials?: string[];
 }
 
 export class ReceiveProductionDto {

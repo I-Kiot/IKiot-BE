@@ -14,7 +14,7 @@ import {
 } from '../../common/constants/stock-unit';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { LotSlice, LotTrace } from '../inventories/lot-allocation';
-import { allocateSerials } from './serial-code';
+import { allocateSerials, assertSerialsFree } from './serial-code';
 import {
   groupPinnedLots,
   mapByTrace,
@@ -120,6 +120,8 @@ export interface MintArgs {
   autoAssigned: boolean;
   /** true: chiếc sinh ra đã tính một lần TRANSFER_IN. */
   countTransfer?: boolean;
+  /** Serial hãng đã chuẩn hoá (`parseManufacturerSerials`) cho các chiếc đầu; chiếc còn lại tự sinh mã. */
+  manufacturerSerials?: readonly string[];
   /** Ngày nhập của lô; bỏ trống thì đọc từ lô. */
   receivedAt?: Date;
   note?: string;
@@ -632,10 +634,20 @@ export class StockUnitLedger {
           select: { receivedAt: true },
         })
       ).receivedAt;
+    const given = args.manufacturerSerials ?? [];
+    if (given.length > args.quantity) {
+      throw new BadRequestException({
+        code: ErrorCode.STOCK_UNIT_COUNT_EXCEEDS,
+        message: `${given.length} serials for ${args.quantity} units`,
+        max: args.quantity,
+      });
+    }
+    await assertSerialsFree(tx, args.tenantId, given);
     const serials = await allocateSerials(
       tx,
       args.productItemId,
       args.quantity,
+      given,
     );
     const now = new Date();
     const ids = serials.map(() => randomUUID());
@@ -645,6 +657,7 @@ export class StockUnitLedger {
         tenantId: args.tenantId,
         productItemId: args.productItemId,
         serialCode: s.serialCode,
+        serialSource: s.serialSource,
         unitNo: s.unitNo,
         lotId: args.lotId,
         locationId: args.locationId,
@@ -660,14 +673,15 @@ export class StockUnitLedger {
       tx,
       args.tenantId,
       args,
-      ids.map((unitId) => ({
+      ids.map((unitId, i) => ({
         unitId,
         type: args.type,
         fromStatus: null,
         toStatus: UnitStatus.IN_STOCK,
         toLocationId: args.locationId,
         toLotId: args.lotId,
-        autoAssigned: args.autoAssigned,
+        // Chiếc mang serial hãng là có người nhập hoặc quét mã.
+        autoAssigned: args.autoAssigned && i >= given.length,
       })),
     );
     return { unitIds: ids };

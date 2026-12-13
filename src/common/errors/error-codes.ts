@@ -568,6 +568,14 @@ export const ErrorCode = {
   STOCK_UNIT_COUNT_EXCEEDS: 'STOCK_UNIT_COUNT_EXCEEDS',
   /** Số serial gửi lên không khớp số lượng của dòng. */
   STOCK_UNIT_COUNT_MISMATCH: 'STOCK_UNIT_COUNT_MISMATCH',
+  /** Serial hãng đã có trong shop (không phân biệt hoa/thường), trên một chiếc khác. */
+  STOCK_UNIT_SERIAL_TAKEN: 'STOCK_UNIT_SERIAL_TAKEN',
+  /** Serial hãng rỗng, quá dài hoặc có ký tự không dùng được. */
+  STOCK_UNIT_SERIAL_INVALID: 'STOCK_UNIT_SERIAL_INVALID',
+  /** Chiếc không sửa serial được: mã tự sinh, hoặc đã đóng gói / chuyển / bán. */
+  STOCK_UNIT_SERIAL_NOT_EDITABLE: 'STOCK_UNIT_SERIAL_NOT_EDITABLE',
+  /** Gửi serial hãng cho SKU không theo dõi từng chiếc. */
+  STOCK_UNIT_SERIAL_NOT_TRACKED: 'STOCK_UNIT_SERIAL_NOT_TRACKED',
   /** Trạng thái chiếc đã đổi giữa chừng (có người khác thao tác trước). */
   STOCK_UNIT_STATE_CONFLICT: 'STOCK_UNIT_STATE_CONFLICT',
   /** Không tắt theo dõi được: SKU còn chiếc đang hoạt động. */

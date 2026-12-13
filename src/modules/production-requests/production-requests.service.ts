@@ -68,6 +68,7 @@ import { productionStateForPairs } from './production-list.loader';
 import { orderableLinesOf } from './production-orderable';
 import { computeStockChecks } from '../orders/stock-check';
 import { ProductVariantService } from '../products/product-variant.service';
+import { parseManufacturerSerials } from '../stock-units/serial-code';
 import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
 import { UnitEventType } from '../../common/constants/stock-unit';
 import {
@@ -124,6 +125,7 @@ export const DETAIL_INCLUDE = {
           productId: true,
           sku: true,
           productName: true,
+          trackingMode: true,
           costPrice: true,
           retailPrice: true,
           images: IMAGE_SELECT,
@@ -718,6 +720,23 @@ export class ProductionRequestService {
       });
     }
 
+    // Serial hãng: mỗi dòng không quá số về, không mã nào lặp giữa các dòng; hàng đạt nhận trước, hàng lỗi nhận phần còn lại.
+    const serialsByLine = new Map<string, string[]>();
+    for (const entry of arriving) {
+      const parsed = parseManufacturerSerials(entry.manufacturerSerials);
+      if (parsed.length > entry.receivedQuantity) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_COUNT_EXCEEDS,
+          message: `${parsed.length} serials for ${entry.receivedQuantity} received`,
+          max: entry.receivedQuantity,
+        });
+      }
+      if (parsed.length > 0) {
+        serialsByLine.set(entry.productionRequestItemId, parsed);
+      }
+    }
+    parseManufacturerSerials([...serialsByLine.values()].flat());
+
     // Hàng lỗi nằm lại nơi nhận, thành lô hỏng ngoài `stock` (2026-11-26), không còn kho hàng hỏng riêng.
     const defectLocationId = request.locationId;
 
@@ -838,6 +857,17 @@ export class ProductionRequestService {
           priced.map((p) => p.line.productItemId),
         );
         for (const p of priced) {
+          if (
+            serialsByLine.has(p.line.id) &&
+            !serialItems.has(p.line.productItemId)
+          ) {
+            throw new BadRequestException({
+              code: ErrorCode.STOCK_UNIT_SERIAL_NOT_TRACKED,
+              message: `${p.line.productItem.sku ?? p.line.productItemId} is not tracked per unit, so it takes no manufacturer serials`,
+            });
+          }
+        }
+        for (const p of priced) {
           const lot = {
             tenantId,
             productItemId: p.line.productItemId,
@@ -876,6 +906,10 @@ export class ProductionRequestService {
                 movementId: movement.id,
                 actorId: user.userId,
                 receivedAt: now,
+                manufacturerSerials: (serialsByLine.get(p.line.id) ?? []).slice(
+                  0,
+                  p.good,
+                ),
               });
             }
           }
@@ -898,6 +932,9 @@ export class ProductionRequestService {
                 isSellable: false,
                 movementId: movement.id,
                 actorId: user.userId,
+                manufacturerSerials: (serialsByLine.get(p.line.id) ?? []).slice(
+                  p.good,
+                ),
                 receivedAt: now,
               });
             }
@@ -1358,6 +1395,7 @@ export class ProductionRequestService {
       movementId: string;
       actorId: string;
       receivedAt: Date;
+      manufacturerSerials?: readonly string[];
     },
   ) {
     return this.units.mint(tx, {
@@ -1372,6 +1410,7 @@ export class ProductionRequestService {
       actorId: a.actorId,
       autoAssigned: true,
       receivedAt: a.receivedAt,
+      manufacturerSerials: a.manufacturerSerials,
     });
   }
 
@@ -1485,6 +1524,7 @@ export class ProductionRequestService {
         productId: line.productItem.productId,
         sku: line.productItem.sku,
         productName: line.productItem.productName,
+        trackingMode: line.productItem.trackingMode,
         retailPrice: Number(line.productItem.retailPrice),
         attributes: line.productItem.details.map(
           ({ attributeId, name, value }) => ({

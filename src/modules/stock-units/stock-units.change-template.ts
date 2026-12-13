@@ -42,4 +42,15 @@ export const StockUnitChanges = {
     summary: ({ actor, code }) =>
       `${actor} vừa cất / chuyển ô hàng${code ? ` sang ${code}` : ''}`,
   },
+  serialCorrected: {
+    action: ChangeAction.STOCK_UNIT_SERIAL_CORRECTED,
+    subject: ChangeResource.STOCK_UNITS,
+    also: [ChangeResource.WAREHOUSE_LAYOUTS],
+    extract: ({ body, params }: ChangeExtractContext): ChangeTarget => ({
+      subjectId: params.id ?? null,
+      code: readString(body, 'serialCode'),
+    }),
+    summary: ({ actor, code }) =>
+      `${actor} vừa sửa serial của một chiếc${code ? ` thành ${code}` : ''}`,
+  },
 } satisfies Record<string, ChangeSpec>;

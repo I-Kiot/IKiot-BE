@@ -1452,3 +1452,29 @@ Quyết định kỹ thuật phát sinh:
 ### Chưa làm
 - Chưa có e2e cho `/stats/financial-statement` (chưa chạy được Postgres e2e trong đợt này) và chưa có file Excel cho báo cáo này.
 - Chưa test lại 3 lỗi hiển thị trên trình duyệt sau khi sửa (đã qua `tsc`, unit `shipment`).
+
+## 2026-12-13 - Gộp serial hãng vào mã chiếc (`serialCode`)
+
+### Đã làm
+- Bỏ cột `stock_units.manufacturer_serial`, thêm `serial_source` (`GENERATED` | `MANUFACTURER`) và unique `(tenant_id, lower(serial_code))`. Migration `20261213100000_stock_unit_serial_source`; dòng nào đã có `manufacturer_serial` (chưa có đường nhập nào ghi) được chuyển sang `serial_code` nếu không trùng.
+- Nhận hàng NCC (`PATCH /stock-movements/:id/receive`) nhận `details[].manufacturerSerials`; nhận hàng Xưởng (`/production-requests/:id/receive`, `/production-deliveries/:id/receive`) nhận `items[].manufacturerSerials`. Có serial thì dùng làm mã chiếc, thiếu thì tự sinh. Mã lỗi mới: `STOCK_UNIT_SERIAL_TAKEN`, `STOCK_UNIT_SERIAL_INVALID`, `STOCK_UNIT_SERIAL_NOT_TRACKED`.
+- `GET /stock-units?serialSource=`; dòng YCSX và phiếu giao trả thêm `trackingMode`.
+- FE: `ManufacturerSerialField` (quét từng cái hoặc dán danh sách) trong panel phiếu nhập NCC và hai dialog nhận hàng Xưởng; chi tiết chiếc hiện "Nguồn mã".
+
+### Quyết định và lý do
+- Một mã, không hai. Vì hai mã nghĩa là tìm trên hai cột và quét QR không biết mã nào là chính.
+- Serial lưu đúng như gõ (bỏ khoảng trắng, giữ hoa/thường), nhưng trùng thì không phân biệt hoa/thường. Vì các route khác tra mã bằng so khớp chính xác.
+- Mọi chiếc vẫn lấy `unitNo` từ bộ đếm của SKU, kể cả khi mã là của hãng. Vì thứ tự và unique `(productItemId, unitNo)` không đổi.
+- Số serial ít hơn số nhận là bình thường (chiếc còn lại tự sinh). Nhiều hơn là lỗi.
+
+### Chưa làm / chưa kiểm chứng
+- **Chưa chạy test nào** (theo yêu cầu không chạy test): đã viết thêm unit trong `serial-code.spec.ts` và e2e `test/stock-units-manufacturer-serial.e2e-spec.ts`. Mới chạy `tsc`, eslint, `check-permissions`.
+- **Chưa chạy migration** trên DB nào (`ikiot_db` hay `ikiot_e2e`). Cần `prisma migrate deploy` trước khi chạy e2e.
+- FE chưa thử trên trình duyệt. Mobile không đụng.
+- Chưa có cách sửa serial nhập sai sau khi nhận hàng; nhập đơn hàng Excel / nhập tồn đầu kỳ vẫn chỉ tự sinh mã.
+
+### Bổ sung cùng ngày: sửa serial hãng nhập sai
+- `PATCH /stock-units/:id/serial { serialCode, reason }`, quyền `inventory:update`. Chỉ sửa mã `MANUFACTURER` (mã tự sinh không sửa), chỉ khi chiếc `IN_STOCK` hoặc `RETURNED` và người sửa làm việc tại nơi giữ chiếc. Ghi sự kiện `SERIAL_CORRECTED` (note giữ mã cũ và lý do). Migration `20261213110000_stock_unit_event_serial_corrected` tạo lại CHECK loại sự kiện.
+- FE: nút bút chì ở dòng "Nguồn mã" trong sheet chi tiết chiếc, hỏi serial đúng và lý do, sau đó nhắc in lại nhãn.
+- Chưa chạy test (đã viết thêm một case trong `test/stock-units-manufacturer-serial.e2e-spec.ts`) và chưa chạy cả hai migration mới: Postgres local và Docker đang tắt.
+
