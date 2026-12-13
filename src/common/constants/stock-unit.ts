@@ -37,6 +37,7 @@ export const UnitEventType = {
   WRITE_OFF: 'WRITE_OFF',
   COUNT_FOUND: 'COUNT_FOUND',
   COUNT_MISSING: 'COUNT_MISSING',
+  SERIAL_CORRECTED: 'SERIAL_CORRECTED',
 } as const;
 export type UnitEventType = (typeof UnitEventType)[keyof typeof UnitEventType];
 
@@ -47,3 +48,10 @@ export const ACTIVE_UNIT_STATUSES: readonly UnitStatus[] = [
   UnitStatus.IN_TRANSIT,
   UnitStatus.RETURNED,
 ];
+
+/** Nguồn của `serialCode`: hệ thống tự sinh, hay serial thật của hãng nhập lúc nhận hàng. Đổi giá trị cần migration tạo lại CHECK `stock_units_serial_source_check`. */
+export const SerialSource = {
+  GENERATED: 'GENERATED',
+  MANUFACTURER: 'MANUFACTURER',
+} as const;
+export type SerialSource = (typeof SerialSource)[keyof typeof SerialSource];

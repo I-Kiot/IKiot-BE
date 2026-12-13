@@ -9,6 +9,7 @@ import { Prisma } from '../../../generated/prisma/client';
 import {
   ACTIVE_UNIT_STATUSES,
   TrackingMode,
+  SerialSource,
   UnitEventType,
   UnitStatus,
 } from '../../common/constants/stock-unit';
@@ -27,8 +28,10 @@ import {
   assertActiveNodeTree,
   readNodeUsage,
 } from '../warehouse-layouts/storage-node-guards';
+import { CorrectSerialDto } from './dto/correct-serial.dto';
 import { MoveUnitsDto } from './dto/move-units.dto';
 import { QueryStockUnitsDto } from './dto/query-stock-units.dto';
+import { assertSerialsFree, parseManufacturerSerials } from './serial-code';
 import { StockUnitLedger } from './stock-unit-ledger.service';
 
 /** Trần số chiếc sinh đầu kỳ trong một lần bật theo dõi. */
@@ -132,7 +135,7 @@ export class StockUnitsService {
     return {
       id: u.id,
       serialCode: u.serialCode,
-      manufacturerSerial: u.manufacturerSerial,
+      serialSource: u.serialSource,
       status: u.status,
       isSellable: u.isSellable,
       transferCount: u.transferCount,
@@ -159,6 +162,7 @@ export class StockUnitsService {
       ...(q.productItemId ? { productItemId: q.productItemId } : {}),
       ...(q.locationId ? { locationId: q.locationId } : {}),
       ...(q.storageNodeId ? { storageNodeId: q.storageNodeId } : {}),
+      ...(q.serialSource ? { serialSource: q.serialSource } : {}),
       ...(q.unplaced
         ? { storageNodeId: null, status: UnitStatus.IN_STOCK }
         : {}),
@@ -181,16 +185,7 @@ export class StockUnitsService {
         : {}),
       ...(q.q
         ? {
-            AND: [
-              {
-                OR: [
-                  { serialCode: { contains: q.q, mode: 'insensitive' } },
-                  {
-                    manufacturerSerial: { contains: q.q, mode: 'insensitive' },
-                  },
-                ],
-              },
-            ],
+            AND: [{ serialCode: { contains: q.q, mode: 'insensitive' } }],
           }
         : {}),
     };
@@ -444,6 +439,118 @@ export class StockUnitsService {
         orderBy: [{ unitNo: 'asc' }, { id: 'asc' }],
       });
       return { moved: moving.length, toCode, units };
+    });
+  }
+
+  /** Trạng thái còn sửa được serial: chưa đóng gói, chưa rời kho, chưa bán (mã chưa đi vào đơn hay phiếu). */
+  private static readonly SERIAL_EDITABLE_STATUSES: readonly string[] = [
+    UnitStatus.IN_STOCK,
+    UnitStatus.RETURNED,
+  ];
+
+  /**
+   * Sửa serial hãng nhập sai. Chỉ mã `MANUFACTURER` (mã tự sinh gắn với SKU và số thứ tự nên không sửa),
+   * chỉ khi chiếc còn trong kho và người sửa làm việc tại nơi đang giữ. Ghi một sự kiện SERIAL_CORRECTED
+   * giữ mã cũ; nhãn QR cũ phải in lại.
+   */
+  async correctSerial(
+    user: AuthUser,
+    tenantId: string,
+    id: string,
+    dto: CorrectSerialDto,
+  ) {
+    const [serialCode] = parseManufacturerSerials([dto.serialCode]);
+    if (!serialCode) {
+      throw new BadRequestException({
+        code: ErrorCode.STOCK_UNIT_SERIAL_INVALID,
+        message: 'The new serial is empty',
+      });
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<
+        {
+          id: string;
+          serial_code: string;
+          serial_source: string;
+          status: string;
+          location_id: string | null;
+        }[]
+      >(Prisma.sql`
+        SELECT id, serial_code, serial_source, status, location_id
+        FROM stock_units
+        WHERE id = ${id} AND tenant_id = ${tenantId}
+        FOR UPDATE`);
+      const unit = rows[0];
+      if (!unit) {
+        throw new NotFoundException({
+          code: ErrorCode.STOCK_UNIT_NOT_FOUND,
+          message: 'Stock unit not found',
+        });
+      }
+      if (unit.serial_source !== SerialSource.MANUFACTURER) {
+        throw new ConflictException({
+          code: ErrorCode.STOCK_UNIT_SERIAL_NOT_EDITABLE,
+          message: `Unit ${unit.serial_code} has a generated code, which cannot be edited`,
+        });
+      }
+      if (!StockUnitsService.SERIAL_EDITABLE_STATUSES.includes(unit.status)) {
+        throw new ConflictException({
+          code: ErrorCode.STOCK_UNIT_SERIAL_NOT_EDITABLE,
+          message: `Unit ${unit.serial_code} is ${unit.status}; its serial can only change while it is IN_STOCK or RETURNED`,
+        });
+      }
+      const location = unit.location_id
+        ? await tx.location.findFirst({
+            where: { id: unit.location_id, tenantId },
+            select: { id: true, type: true },
+          })
+        : null;
+      if (!canActAt(user, location)) {
+        throw new ForbiddenException({
+          code: ErrorCode.STORAGE_LAYOUT_LOCATION_DENIED,
+          message: 'You cannot edit units at this location',
+        });
+      }
+      if (serialCode === unit.serial_code) {
+        throw new BadRequestException({
+          code: ErrorCode.VALIDATION_FAILED,
+          message: 'The new serial is the same as the current one',
+        });
+      }
+      // Đổi hoa/thường của chính mã này vẫn hợp lệ: chỉ chặn khi mã thuộc chiếc khác.
+      if (serialCode.toLowerCase() !== unit.serial_code.toLowerCase()) {
+        await assertSerialsFree(tx, tenantId, [serialCode]);
+      }
+      const updated = await tx.stockUnit.updateMany({
+        where: {
+          id,
+          tenantId,
+          serialSource: SerialSource.MANUFACTURER,
+          status: unit.status,
+        },
+        data: { serialCode },
+      });
+      if (updated.count !== 1) {
+        throw new ConflictException({
+          code: ErrorCode.STOCK_UNIT_STATE_CONFLICT,
+          message: 'Unit changed concurrently (serial)',
+        });
+      }
+      await tx.stockUnitEvent.create({
+        data: {
+          tenantId,
+          unitId: id,
+          type: UnitEventType.SERIAL_CORRECTED,
+          fromStatus: unit.status,
+          toStatus: unit.status,
+          fromLocationId: unit.location_id,
+          toLocationId: unit.location_id,
+          autoAssigned: false,
+          note: `Sửa serial ${unit.serial_code} → ${serialCode}. Lý do: ${dto.reason}`,
+          actorId: user.userId,
+        },
+      });
+      return { id, serialCode, previousSerial: unit.serial_code };
     });
   }
 

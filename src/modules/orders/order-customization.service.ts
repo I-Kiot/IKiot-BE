@@ -17,6 +17,7 @@ import {
 } from '../../common/constants/order-status';
 import { ProductionRequestStatus } from '../../common/constants/production-request-status';
 import { customSkuOf } from './custom-sku';
+import { assertSkuFree } from '../products/assert-sku-free';
 import { recordPriceChange } from '../products/product-price-history';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthUser } from '../../common/types/auth-user.type';
@@ -311,12 +312,14 @@ export class OrderCustomizationService {
         orderBy: { position: 'asc' },
       });
       // Sinh SKU và mã hàng riêng cho hàng may đo.
-      const customCode = customSkuOf(item.sku ?? item.productCode);
+      const typedSku = dto.variantSku?.trim();
+      if (typedSku) await assertSkuFree(tx, tenantId, typedSku);
+      const customCode = typedSku || customSkuOf(item.sku ?? item.productCode);
       const custom = await tx.productItem.create({
         data: {
           tenantId,
           productId: item.productId,
-          productName: item.productName,
+          productName: dto.variantName?.trim() || item.productName,
           productCode: customCode,
           sku: customCode,
           description: item.description,
@@ -325,6 +328,8 @@ export class OrderCustomizationService {
           vat: item.vat,
           warrantyPeriod: item.warrantyPeriod,
           itemType: item.itemType,
+          // Kế thừa cách theo dõi của SKU gốc: thiếu thì hàng làm riêng luôn là NONE và nhận từ xưởng không nhập được serial.
+          trackingMode: item.trackingMode,
           allowCustomization: true,
           customLeadTimeDays: item.customLeadTimeDays,
           weightKg: item.weightKg,
@@ -378,7 +383,14 @@ export class OrderCustomizationService {
       });
       await tx.orderItem.update({
         where: { id: line.id },
-        data: { productItemId: custom.id, sku: custom.sku, isCustom: true },
+        data: {
+          productItemId: custom.id,
+          sku: custom.sku,
+          isCustom: true,
+          ...(dto.variantName?.trim()
+            ? { productName: dto.variantName.trim() }
+            : {}),
+        },
       });
       // Chuyển dòng YCSX nháp sang SKU may đo.
       await tx.productionRequestItem.updateMany({
@@ -433,10 +445,17 @@ export class OrderCustomizationService {
           })),
         });
       }
+      const renamed = dto.variantName?.trim();
       await tx.productItem.update({
         where: { id: item.id },
-        data: dimensions,
+        data: { ...dimensions, ...(renamed ? { productName: renamed } : {}) },
       });
+      if (renamed) {
+        await tx.orderItem.update({
+          where: { id: line.id },
+          data: { productName: renamed },
+        });
+      }
     }
 
     const fields = {

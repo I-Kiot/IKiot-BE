@@ -92,6 +92,15 @@ export class ReceiveMovementItemDto {
   @IsInt({ message: 'Số lượng thực nhận phải là số nguyên' })
   @Min(0, { message: 'Số lượng thực nhận không được âm' })
   receivedQuantity: number;
+
+  /**
+   * Phiếu nhập NCC, SKU theo dõi từng chiếc: serial thật của hãng cho các chiếc nhận về (nhập danh sách hoặc quét từng cái).
+   * Ít hơn số thực nhận thì các chiếc còn lại tự sinh mã; nhiều hơn là lỗi. Phiếu chuyển kho không dùng, xem `serials`.
+   */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  manufacturerSerials?: string[];
 }
 
 export class ReceiveMovementDto {

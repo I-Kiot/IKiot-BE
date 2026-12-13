@@ -10,6 +10,7 @@ import { InventoryService } from '../inventories/inventories.service';
 import type { LotTrace } from '../inventories/lot-allocation';
 import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
 import type { UnitPick } from '../stock-units/stock-unit-ledger.service';
+import { parseManufacturerSerials } from '../stock-units/serial-code';
 import { groupPinnedLots } from '../stock-units/unit-allocation';
 import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { actualStockOf } from '../inventories/low-stock';
@@ -158,7 +159,7 @@ export class StockMovementService {
     ]);
 
     return paginate(
-      rows.map((row) => this.toResponse(row)),
+      await this.withReceivedUnits(rows.map((row) => this.toResponse(row))),
       total,
       query.page,
       query.limit,
@@ -177,7 +178,8 @@ export class StockMovementService {
         message: 'You are not allowed to view this stock movement',
       });
     }
-    return this.toResponse(request);
+    const [response] = await this.withReceivedUnits([this.toResponse(request)]);
+    return response;
   }
 
   async create(user: AuthUser, dto: CreateStockMovementDto) {
@@ -552,6 +554,28 @@ export class StockMovementService {
       });
     }
 
+    // Serial hãng chỉ có ở phiếu nhập NCC; mỗi dòng không quá số thực nhận, và không mã nào lặp giữa các dòng.
+    const lineSerials = new Map<string, string[]>();
+    for (const line of dto.details) {
+      if (!line.manufacturerSerials?.length) continue;
+      if (request.movementType !== MovementType.IMPORT) {
+        throw new BadRequestException({
+          code: ErrorCode.VALIDATION_FAILED,
+          message: 'Manufacturer serials only apply to a supplier import',
+        });
+      }
+      const parsed = parseManufacturerSerials(line.manufacturerSerials);
+      if (parsed.length > line.receivedQuantity) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_COUNT_EXCEEDS,
+          message: `${parsed.length} serials for ${line.receivedQuantity} received`,
+          max: line.receivedQuantity,
+        });
+      }
+      if (parsed.length > 0) lineSerials.set(line.productItemId, parsed);
+    }
+    parseManufacturerSerials([...lineSerials.values()].flat());
+
     const totalReceived = [...receivedByItem.values()].reduce(
       (sum, quantity) => sum + quantity,
       0,
@@ -656,7 +680,10 @@ export class StockMovementService {
                   ref: unitRef,
                   actorId: user.userId,
                   autoAssigned: true,
+                  manufacturerSerials: lineSerials.get(line.productItemId),
                 });
+              } else if (lineSerials.has(line.productItemId)) {
+                throw this.serialsNotTracked(line.productItem.sku);
               }
             } else {
               // Hàng chuyển về thành lô con của lô nguồn.
@@ -762,7 +789,10 @@ export class StockMovementService {
       notifyFrom: true,
     });
 
-    return this.toResponse(received);
+    const [response] = await this.withReceivedUnits([
+      this.toResponse(received),
+    ]);
+    return response;
   }
 
   /** Áp số kiểm kê; từ chối nếu ra tồn âm. */
@@ -1237,6 +1267,13 @@ export class StockMovementService {
   }
 
   /** Gom serial quét theo SKU: mã không tồn tại, trùng, hoặc thuộc SKU không có trên phiếu thì báo lỗi. */
+  private serialsNotTracked(sku: string | null) {
+    return new BadRequestException({
+      code: ErrorCode.STOCK_UNIT_SERIAL_NOT_TRACKED,
+      message: `${sku ?? 'This item'} is not tracked per unit, so it takes no manufacturer serials`,
+    });
+  }
+
   private async groupSerials(
     tx: Prisma.TransactionClient,
     tenantId: string,
@@ -1825,6 +1862,59 @@ export class StockMovementService {
       referenceId: request.id,
       ...content,
     });
+  }
+
+  /**
+   * Phiếu nhập (NCC / xưởng) không có bản ghi chiếc theo dòng như phiếu chuyển: chiếc sinh ra lúc nhận và chỉ
+   * gắn với dòng qua lô (`inventory_lots.import_item_id`). Nạp chúng vào `units` của dòng để xem lại serial.
+   * Một query cho cả trang; chiếc đã chuyển sang lô con vẫn giữ `import_item_id` của lô gốc.
+   */
+  private async withReceivedUnits<
+    T extends {
+      movementType: string;
+      details: { id: string; trackingMode?: string; units: any[] }[];
+    },
+  >(responses: T[]): Promise<T[]> {
+    const lineIds = responses
+      .filter((r) => r.movementType === 'IMPORT')
+      .flatMap((r) => r.details)
+      .filter((d) => d.trackingMode === 'SERIAL' && d.units.length === 0)
+      .map((d) => d.id);
+    if (lineIds.length === 0) return responses;
+    const rows = await this.prisma.stockUnit.findMany({
+      where: { lot: { importItemId: { in: lineIds } } },
+      select: {
+        id: true,
+        serialCode: true,
+        serialSource: true,
+        receivedAt: true,
+        lot: { select: { importItemId: true } },
+      },
+      orderBy: { unitNo: 'asc' },
+    });
+    const byLine = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = row.lot.importItemId;
+      if (!key) continue;
+      byLine.set(key, [...(byLine.get(key) ?? []), row]);
+    }
+    for (const response of responses) {
+      for (const line of response.details) {
+        const found = byLine.get(line.id);
+        if (!found) continue;
+        line.units = found.map((u) => ({
+          unitId: u.id,
+          serialCode: u.serialCode,
+          // `scanned` = có người nhập / quét serial hãng; mã hệ thống sinh thì FE ghi "Tự gán".
+          scanned: u.serialSource === 'MANUFACTURER',
+          shippedAt: u.receivedAt,
+          receivedAt: u.receivedAt,
+          lostAt: null,
+          cancelledAt: null,
+        }));
+      }
+    }
+    return responses;
   }
 
   /** Đổi phiếu sang dạng response. */

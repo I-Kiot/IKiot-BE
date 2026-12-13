@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -14,6 +15,7 @@ import { Permissions } from '../../common/decorators/permissions.decorator';
 import { EmitsChange } from '../../common/realtime/emits-change.decorator';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { requireTenantId } from '../../common/utils/tenant-scope';
+import { CorrectSerialDto } from './dto/correct-serial.dto';
 import { MoveUnitsDto } from './dto/move-units.dto';
 import { QueryStockUnitsDto } from './dto/query-stock-units.dto';
 import { SetTrackingDto } from './dto/set-tracking.dto';
@@ -60,6 +62,18 @@ export class StockUnitsController {
   @Post('move')
   move(@CurrentUser() user: AuthUser, @Body() dto: MoveUnitsDto) {
     return this.service.move(user, requireTenantId(user), dto);
+  }
+
+  /** Sửa serial hãng nhập sai (chỉ mã MANUFACTURER, chiếc còn trong kho). */
+  @Permissions('inventory', 'update')
+  @EmitsChange(StockUnitChanges.serialCorrected)
+  @Patch(':id/serial')
+  correctSerial(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CorrectSerialDto,
+  ) {
+    return this.service.correctSerial(user, requireTenantId(user), id, dto);
   }
 
   @Permissions('stock_units', 'read')

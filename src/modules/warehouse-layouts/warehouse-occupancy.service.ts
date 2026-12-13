@@ -51,7 +51,7 @@ const NODE_SELECT = {
 const UNIT_SELECT = {
   id: true,
   serialCode: true,
-  manufacturerSerial: true,
+  serialSource: true,
   status: true,
   isSellable: true,
   transferCount: true,
@@ -199,9 +199,6 @@ export class WarehouseOccupancyService {
           storageNodeId: { not: null },
           OR: [
             { serialCode: { startsWith: literal, mode: 'insensitive' } },
-            {
-              manufacturerSerial: { startsWith: literal, mode: 'insensitive' },
-            },
             { productItem: itemMatch },
           ],
         },

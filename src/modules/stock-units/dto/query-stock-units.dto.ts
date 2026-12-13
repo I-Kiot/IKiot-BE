@@ -1,6 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -8,6 +9,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { SerialSource } from '../../../common/constants/stock-unit';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -50,7 +52,12 @@ export class QueryStockUnitsDto {
   @Transform(trim)
   status?: string;
 
-  /** Tìm theo mã chiếc hoặc serial nhà sản xuất. */
+  /** Lọc theo nguồn mã: MANUFACTURER = có serial thật của hãng (dùng cho bảo hành). */
+  @IsOptional()
+  @IsIn(Object.values(SerialSource))
+  serialSource?: SerialSource;
+
+  /** Tìm theo mã chiếc (gồm cả serial hãng, vì đó cũng là mã chiếc). */
   @IsOptional()
   @IsString()
   @Transform(trim)

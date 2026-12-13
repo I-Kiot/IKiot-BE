@@ -80,7 +80,9 @@ const DELIVERY_INCLUDE = {
           quantity: true,
           receivedQuantity: true,
           productItemId: true,
-          productItem: { select: { sku: true, productName: true } },
+          productItem: {
+            select: { sku: true, productName: true, trackingMode: true },
+          },
         },
       },
     },
@@ -732,6 +734,7 @@ export class ProductionDeliveryService {
         productItemId: line.productionRequestItem.productItemId,
         sku: line.productionRequestItem.productItem.sku,
         productName: line.productionRequestItem.productItem.productName,
+        trackingMode: line.productionRequestItem.productItem.trackingMode,
         quantity: line.quantity,
         receivedQuantity: line.receivedQuantity,
         defectQuantity: line.defectQuantity,
