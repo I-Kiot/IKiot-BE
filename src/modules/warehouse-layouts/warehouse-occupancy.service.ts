@@ -14,7 +14,7 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { canActAt } from '../../common/utils/location-access';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UpsertPlacementDto } from './dto/placement.dto';
-import { assertActiveNodeTree } from './storage-node-guards';
+import { assertActiveNodeTree, readNodeUsage } from './storage-node-guards';
 
 const DELETED = 'DELETED';
 
@@ -244,7 +244,8 @@ export class WarehouseOccupancyService {
           productItemId: p.productItem.id,
           sku: skuOf(p.productItem),
           productName: p.productItem.productName,
-          quantity: p.quantity ?? 0,
+          // Giữ null khi chưa ghi số để FE hiện "-", không đổi thành 0 (WL-08).
+          quantity: p.quantity,
         })),
       ],
     };
@@ -313,6 +314,15 @@ export class WarehouseOccupancyService {
     const placement = await this.prisma.$transaction(async (tx) => {
       // Ô ngừng dùng hoặc nằm dưới kệ / khu ngừng dùng không nhận thêm hàng.
       await assertActiveNodeTree(tx, tenantId, node.locationId, node.id);
+      if (typeof dto.quantity === 'number') {
+        await this.assertPlacementFits(
+          tx,
+          tenantId,
+          nodeId,
+          productItemId,
+          dto.quantity,
+        );
+      }
       if (dto.isDefault === true) {
         await tx.skuPlacement.updateMany({
           where: {
@@ -351,6 +361,56 @@ export class WarehouseOccupancyService {
       quantity: placement.quantity,
       isDefault: placement.isDefault,
     };
+  }
+
+  /**
+   * Số ghi sẵn mới không được làm ô vượt sức chứa (WL-07): chặn hẳn, không cho lưu.
+   * Chỉ kiểm khi TĂNG số: ô đang quá tải mà sửa số nhỏ lại thì vẫn cho lưu.
+   * Gọi sau assertActiveNodeTree (ô đã bị khoá), nên cất hàng / ghi sẵn cùng lúc không cùng lọt qua.
+   */
+  private async assertPlacementFits(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    nodeId: string,
+    productItemId: string,
+    quantity: number,
+  ) {
+    const node = await tx.storageNode.findUniqueOrThrow({
+      where: { id: nodeId },
+      select: { code: true, capacity: true },
+    });
+    if (node.capacity === null) return;
+
+    const existing = await tx.skuPlacement.findUnique({
+      where: {
+        storageNodeId_productItemId: { storageNodeId: nodeId, productItemId },
+      },
+      select: { quantity: true },
+    });
+    const oldQuantity = existing?.quantity ?? 0;
+    if (quantity <= oldQuantity) return;
+
+    // Số ghi sẵn của chính mặt hàng này sẽ bị thay bằng số mới nên không tính vào phần đã dùng.
+    const { current, declared } = await readNodeUsage(
+      tx,
+      tenantId,
+      nodeId,
+      productItemId,
+    );
+    const used = current + declared;
+    if (used + quantity > node.capacity) {
+      throw new ConflictException({
+        code: ErrorCode.STORAGE_NODE_FULL,
+        message: `Storage node ${node.code} is full`,
+        details: {
+          capacity: node.capacity,
+          current,
+          declared,
+          free: Math.max(0, node.capacity - used),
+          requested: quantity,
+        },
+      });
+    }
   }
 
   /** Xoá khai báo của SKU ở ô; chưa có thì 404. */

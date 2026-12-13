@@ -796,6 +796,15 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     expect(byName.matches.filter((m) => m.kind === 'PLACEMENT')).toHaveLength(
       2,
     );
+    // WL-08: ghi sẵn chưa nhập số trả null (FE hiện "-"), có số thì trả đúng số
+    const zone1Placement = byName.matches.find(
+      (m) => m.kind === 'PLACEMENT' && m.nodeId === zone1.id,
+    );
+    const zone2Placement = byName.matches.find(
+      (m) => m.kind === 'PLACEMENT' && m.nodeId === zone2.id,
+    );
+    expect(zone1Placement?.quantity).toBe(4);
+    expect(zone2Placement?.quantity).toBeNull();
     const none = await occ.search(owner, tenantId, locA, 'khong-co-gi');
     expect(none.matches).toHaveLength(0);
 
@@ -839,5 +848,133 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
     ).rejects.toMatchObject({ status: 404 });
     const after = await occ.contents(owner, tenantId, zone1.id);
     expect(after.placements).toHaveLength(0);
+  });
+
+  // WL-07: số ghi sẵn ở «Hàng hay để ở đây» không được làm ô vượt sức chứa
+  describe('placement quantity vs node capacity', () => {
+    const mkItem = async (sku: string) => {
+      const productId = randomUUID();
+      const id = randomUUID();
+      await prisma.product.create({
+        data: { id: productId, tenantId, name: sku },
+      });
+      await prisma.productItem.create({
+        data: {
+          id,
+          tenantId,
+          productId,
+          productName: sku,
+          sku,
+          productCode: `PC-${id}`,
+          retailPrice: 1000,
+          costPrice: 50,
+        },
+      });
+      return id;
+    };
+    // Ô sức chứa 4, tạo thẳng trong DB để không vướng kiểm chỗ trên mặt bằng
+    const mkBin = async () => {
+      const id = randomUUID();
+      await prisma.storageNode.create({
+        data: {
+          id,
+          tenantId,
+          locationId: locA,
+          type: 'BIN',
+          code: `CAP-${id.slice(0, 6)}`,
+          capacity: 4,
+        },
+      });
+      return id;
+    };
+
+    it('refuses a quantity that would overfill the node and keeps the old one', async () => {
+      const chair = await mkItem('CAP-CHAIR');
+      const table = await mkItem('CAP-TABLE');
+      const bin = await mkBin();
+
+      await occ.upsertPlacement(owner, tenantId, bin, table, { quantity: 1 });
+      // 1 + 3 = 4: vừa khít thì được
+      await occ.upsertPlacement(owner, tenantId, bin, chair, { quantity: 3 });
+
+      await expect(
+        occ.upsertPlacement(owner, tenantId, bin, chair, { quantity: 100000 }),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: {
+          code: ErrorCode.STORAGE_NODE_FULL,
+          details: {
+            capacity: 4,
+            current: 0,
+            declared: 1,
+            free: 3,
+            requested: 100000,
+          },
+        },
+      });
+      const kept = await prisma.skuPlacement.findUniqueOrThrow({
+        where: {
+          storageNodeId_productItemId: {
+            storageNodeId: bin,
+            productItemId: chair,
+          },
+        },
+      });
+      expect(kept.quantity).toBe(3);
+
+      // Mặt hàng mới thêm vào ô đã đầy cũng bị chặn
+      const sofa = await mkItem('CAP-SOFA');
+      await expect(
+        occ.upsertPlacement(owner, tenantId, bin, sofa, { quantity: 1 }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.STORAGE_NODE_FULL },
+      });
+    });
+
+    it('still lets an overfilled node lower its quantity or change only isDefault', async () => {
+      const chair = await mkItem('CAP-LOWER');
+      const bin = await mkBin();
+      // Dữ liệu cũ đã lỡ ghi quá sức chứa
+      await prisma.skuPlacement.create({
+        data: {
+          tenantId,
+          storageNodeId: bin,
+          productItemId: chair,
+          quantity: 10,
+        },
+      });
+
+      const lowered = await occ.upsertPlacement(owner, tenantId, bin, chair, {
+        quantity: 6,
+      });
+      expect(lowered.quantity).toBe(6);
+      const starred = await occ.upsertPlacement(owner, tenantId, bin, chair, {
+        isDefault: true,
+      });
+      expect(starred).toMatchObject({ quantity: 6, isDefault: true });
+    });
+
+    it('lets only one of two concurrent placements that together overfill the node succeed', async () => {
+      for (let round = 0; round < 10; round++) {
+        const first = await mkItem(`CAP-RACE-A-${round}`);
+        const second = await mkItem(`CAP-RACE-B-${round}`);
+        const bin = await mkBin();
+
+        const results = await Promise.allSettled([
+          occ.upsertPlacement(owner, tenantId, bin, first, { quantity: 3 }),
+          occ.upsertPlacement(owner, tenantId, bin, second, { quantity: 3 }),
+        ]);
+        const succeeded = results.filter(
+          (result) => result.status === 'fulfilled',
+        );
+        expect(succeeded).toHaveLength(1);
+
+        const total = await prisma.skuPlacement.aggregate({
+          where: { storageNodeId: bin },
+          _sum: { quantity: true },
+        });
+        expect(total._sum.quantity).toBe(3);
+      }
+    });
   });
 });
