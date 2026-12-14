@@ -1,13 +1,16 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayNotEmpty,
   IsArray,
   IsDateString,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -23,6 +26,17 @@ import {
   SETTABLE_ORDER_STATUSES,
 } from '../order.constants';
 
+/** Serial quét ở quầy cho một thành phần (SKU lá) của combo. */
+export class PosComponentSerialsDto {
+  @IsUUID()
+  productItemId: string;
+
+  @IsArray()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  serials: string[];
+}
+
 export class OrderItemDto {
   @IsUUID()
   productItemId: string;
@@ -32,7 +46,12 @@ export class OrderItemDto {
   @Min(1, { message: 'Số lượng phải từ 1 trở lên' })
   quantity: number;
 
-  // Không có `unitPrice`: giá bán là của danh mục, không phải của quầy. Xem `OrderService.priceLines`.
+  /** Giá thoả thuận với khách, bỏ trống thì lấy giá bán lẻ. Không dùng chung với khuyến mãi. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0, { message: 'Đơn giá không được âm' })
+  unitPrice?: number;
 
   /** Giảm tay trên dòng, bị bỏ qua khi đơn có khuyến mãi. */
   @IsOptional()
@@ -40,6 +59,20 @@ export class OrderItemDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0, { message: 'Số tiền giảm không được âm' })
   discountAmount?: number;
+
+  /** Serial quét cho dòng SKU theo dõi từng chiếc; không bắt buộc, chiếc chưa quét hệ thống tự gán. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  serials?: string[];
+
+  /** Dòng COMBO: serial quét cho từng thành phần theo dõi từng chiếc; không bắt buộc. */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PosComponentSerialsDto)
+  componentSerials?: PosComponentSerialsDto[];
 }
 
 /** Khuyến mãi được chọn, chỉ gửi id. */
@@ -57,6 +90,11 @@ export class CreatePosOrderDto {
   @IsOptional()
   @IsUUID()
   customerId?: string;
+
+  /** Nhân viên bán hàng (ai được tính doanh số), bỏ trống là người thu ngân. Xem `order-seller.ts`. */
+  @IsOptional()
+  @IsUUID()
+  sellerId?: string;
 
   @IsIn(PAYMENT_METHODS, {
     message: `paymentMethod phải là ${PAYMENT_METHODS.join(', ')}`,
@@ -98,6 +136,34 @@ export class CreatePosOrderDto {
   @ValidateNested({ each: true })
   @Type(() => AppliedPromotionDto)
   appliedPromotions?: AppliedPromotionDto[];
+}
+
+/** Gợi ý serial ở quầy: chiếc bán được tại chi nhánh, lọc theo SKU và chữ đang gõ. */
+export class PosSerialQueryDto {
+  @IsUUID()
+  branchId: string;
+
+  @IsOptional()
+  @IsUUID()
+  productItemId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  q?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit?: number;
+}
+
+/** Tra một serial ở quầy. */
+export class PosSerialLookupQueryDto {
+  @IsUUID()
+  branchId: string;
 }
 
 export class QueryOrderDto extends PaginationQueryDto {

@@ -1508,9 +1508,9 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     );
   });
 
-  it('prices a sale from the catalogue, whatever the till claims', async () => {
-    // Server không tin giá client gửi.
-    await topUp(branchId, itemAId, 2);
+  it('computes the total on the server; a negotiated unit price is recorded, a claimed total is not', async () => {
+    // Từ 2026-12-14 quầy nhận giá thoả thuận (`items[].unitPrice`) như form tạo đơn; tổng tiền vẫn do server tính.
+    await topUp(branchId, itemAId, 4);
 
     const sale = await http()
       .post('/orders/pos')
@@ -1519,13 +1519,30 @@ describe('smoke: products / inventory / staff / stock movements', () => {
         branchId,
         paymentMethod: 'CASH',
         customerPay: 400_000,
-        items: [{ productItemId: itemAId, quantity: 2, unitPrice: 1 }],
+        grandTotal: 1,
+        items: [{ productItemId: itemAId, quantity: 2, unitPrice: 150_000 }],
       })
       .expect(201);
 
-    expect(sale.body.data.order.grandTotal).toBe(400_000);
-    expect(sale.body.data.order.items[0].unitPrice).toBe(200_000);
-    note('POST /orders với unitPrice: 1 → server vẫn tính 200.000/đơn vị OK');
+    expect(sale.body.data.order.grandTotal).toBe(300_000);
+    expect(sale.body.data.order.items[0].unitPrice).toBe(150_000);
+    note(
+      'POST /orders/pos: giá thoả thuận 150.000 được ghi, grandTotal client gửi bị bỏ OK',
+    );
+
+    const listed = await http()
+      .post('/orders/pos')
+      .set(auth())
+      .send({
+        branchId,
+        paymentMethod: 'CASH',
+        customerPay: 400_000,
+        items: [{ productItemId: itemAId, quantity: 2 }],
+      })
+      .expect(201);
+    expect(listed.body.data.order.grandTotal).toBe(400_000);
+    expect(listed.body.data.order.items[0].unitPrice).toBe(200_000);
+    note('POST /orders/pos không gửi đơn giá → giá bán lẻ 200.000 OK');
 
     // Giảm tay cả đơn không vượt giá trị đơn.
     await topUp(branchId, itemAId, 1);

@@ -1506,3 +1506,64 @@ Nhánh `feat/hungld-security-hardening` ở BE và FE (base `dev`). Báo cáo au
 - Chưa chạy toàn bộ e2e.
 - Chưa thử app mobile và FE thật qua socket sau thay đổi F1 (cả hai đều gửi access token nên dự kiến không ảnh hưởng).
 - Reverse proxy production phải đặt đúng `TRUST_PROXY`, nếu không mọi người dùng chưa đăng nhập bị đếm chung một IP của proxy.
+
+## 2026-12-14 - Quét serial (không bắt buộc) khi đóng gói đơn
+
+### Đã làm
+- `POST /orders/:id/pack` vốn đã nhận `units`, nay chạy hai lượt trong `FulfillmentService.packUnits`: giữ mọi serial đã quét của cả đơn trước, rồi mới tự gán phần chưa quét (FIFO theo lô). Serial trùng giữa hai dòng: `STOCK_UNIT_DUPLICATE_IN_REQUEST`. Response thêm `units: [{ orderItemId, serialCode, autoAssigned }]`.
+- Dòng đơn trong `GET /orders` và `GET /orders/:id` trả thêm `trackingMode`.
+- FE: `PackOrderDialog` (dùng ở `/fulfillments` và chi tiết đơn) có nút "Serial x/y" mở ô quét cho từng dòng theo dõi serial, kể cả thành phần combo (thụt dưới combo). Không quét gì vẫn đóng gói được; toast báo số serial hệ thống tự gán. `makePackSerialCheck` mới trong `exchange/shared/serial-scan-field.tsx`.
+
+### Quyết định và lý do
+- Hai lượt thay vì một lượt mỗi dòng: hai dòng cùng SKU (dòng lẻ + thành phần combo) thì tự gán của dòng trước có thể lấy mất chiếc đã quét cho dòng sau, làm hỏng cả đơn dù serial hợp lệ.
+- Thứ tự tự gán giữ nguyên (lô làm riêng của dòng, rồi lô nhận trước, rồi `unitNo`).
+
+### Chưa làm / chưa kiểm chứng
+- **Chưa chạy test**: đã thêm 2 case vào `test/stock-units-orders.e2e-spec.ts` (đơn trộn quét một phần + dòng không serial; hai dòng cùng SKU). Đã chạy `tsc`, eslint, `pnpm run build` (BE) và `tsc` + eslint (FE).
+- FE chưa thử trên trình duyệt.
+- Bán tại quầy: xem mục bổ sung bên dưới.
+
+### Bổ sung cùng ngày: quét serial (không bắt buộc) khi bán tại quầy
+- `POST /orders/pos`: dòng nhận `serials`, dòng COMBO nhận `componentSerials: [{ productItemId, serials }]`. `posSerialPlan` (`orders/pos-serials.ts`) ghép vào dòng đơn sắp tạo theo thứ tự `buildOrderItemRows` (thành phần combo theo dòng cha + SKU), và từ chối: serial trên dòng không theo dõi từng chiếc, SKU không thuộc combo, quá số lượng, một serial trên hai dòng.
+- `StockUnitLedger.takeUnits` có thêm `reservedSerials`: phần tự gán chừa serial đã quét cho dòng khác (quầy rút và bán từng dòng một, nên không làm hai lượt như đóng gói).
+- `GET /products/search`: item COMBO có thêm `serialComponents` (thành phần PRODUCT bật SERIAL).
+- FE quầy: nút "Serial x/y" trên dòng giỏ mở `CartSerialDialog` (dòng thường một ô, combo mỗi thành phần một ô). Đổi nơi bán thì bỏ serial đã quét; giảm số lượng thì cắt serial thừa. Lỗi thanh toán có mã giờ hiện câu tiếng Việt (`messageForCode`) thay vì message tiếng Anh của BE.
+- Test đã viết, **chưa chạy**: `src/modules/orders/pos-serials.spec.ts`, `test/pos-serials.e2e-spec.ts` (bán không quét, quét một phần, combo + dòng lẻ cùng SKU, các trường hợp từ chối). Đã chạy `tsc`, eslint, `pnpm run build` (BE), `tsc` + eslint các file đã sửa (FE; lỗi lint còn lại trong `direct-sale-tab.tsx` / `product-search.tsx` là có sẵn từ trước).
+- FE chưa thử trên trình duyệt.
+
+## 2026-12-14 - Chạy test serial và sửa các test cũ đã lệch code
+
+- Đã chạy test của phần quét serial (đóng gói + quầy): unit `pos-serials.spec.ts` 6/6, e2e `pos-serials` + `stock-units-orders` 10/10, trên DB `ikiot_e2e` (đã `migrate deploy` 3 migration 12–13/12 còn thiếu). 16 bộ e2e có gọi bán quầy / đóng gói / trả kho khác đều qua.
+- Sửa test cũ không còn khớp code (không sửa code nghiệp vụ):
+  - `test/order-edit.e2e-spec.ts`: theo quy tắc 2026-12-04, người đang phụ trách không có `orders:update` không đổi được người phụ trách nữa (thêm test từ chối; các test giao lại / liệt kê dùng `orders:update`).
+  - `orders-status.excel.spec.ts`: viết lại theo luồng hiện tại (PENDING SePay → COMPLETED chỉ qua `pay-offline`, hoàn tiền qua `recordRefund`, trả kho theo dòng qua `returnLineStock`, dòng COMBO không trả kho); các helper chạm DB được `jest.mock`.
+  - `subscription-payment.excel.spec.ts`: webhook gói thuê bao chỉ nhận tiền vào tài khoản iKiot (`SEPAY_ACCOUNT_NUMBER`), ghi `platform_sepay_transactions` trước rồi chiếm hoá đơn bằng `updateMany`; thêm test trùng lặp, hoá đơn không còn PENDING, sai tài khoản.
+  - `admin-stats.excel.spec.ts`: đếm "đã liên kết SePay" theo `isSepayLinked` (key không rỗng hoặc `bankingSepayLinkedAt`).
+  - `inventories-location.excel.spec.ts`: dòng tồn dùng `locationId`, địa điểm kiểm bằng `resolveLocations`, hàng hỏng cũng chặn bỏ dòng.
+  - `auth-flows.excel.spec.ts`: `changePassword` cần `reEnterPassword`.
+  - `users-account.excel.spec.ts`: kiểm quản lý địa điểm qua `location.count`.
+- Kết quả: unit 104/104 bộ, 1164 test qua; `tsc` sạch. Các file `*.excel.spec.ts` vẫn báo eslint `no-unsafe-*` vì mock khai báo `any` - đã có từ trước (bản ở HEAD cũng vậy), không xử lý ở đây.
+
+## 2026-12-14 - Sửa bug giá thoả thuận ở quầy
+
+- Bug: giỏ quầy có ô sửa đơn giá nhưng FE không gửi lên và `OrderItemDto` của `POST /orders/pos` không có `unitPrice` (whitelist bỏ đi), nên đơn lưu giá bán lẻ trong khi màn hình, tiền khách đưa/tiền thối và hoá đơn in tính theo giá đã sửa → két, doanh thu, hoá đơn lệch.
+- BE: `OrderItemDto.unitPrice` (tuỳ chọn, ≥ 0). Tính tiền dùng lại `OrderPricingService.priceLines` của đơn tay: bỏ trống = giá bán lẻ, giảm tay không vượt thành tiền theo giá thoả thuận, giá thoả thuận đi kèm khuyến mãi → `ORDER_DISCOUNT_CONFLICT`. Combo: giá nằm ở dòng COMBO, dòng thành phần vẫn 0.
+- FE quầy: `CartItem.retailPrice` (giá niêm yết lúc thêm vào giỏ); `pricedLine` là quy tắc duy nhất "dòng tính tiền ở giá nào" - đang áp khuyến mãi thì giá niêm yết, không giảm tay, hai ô bị khoá (giống form tạo đơn). Tổng tiền, payload và hoá đơn in đều đi qua nó; dòng có giá khác niêm yết hiện "Niêm yết X". Đang áp khuyến mãi thì không gửi `unitPrice` để BE lấy giá niêm yết của nó.
+- Test: `test/pos-pricing.e2e-spec.ts` (giá thoả thuận được lưu + thu đúng + hoá đơn đúng, bỏ trống = giá lẻ, combo, giảm tay và tiền khách đưa kiểm theo giá thoả thuận) - đã chạy trên `ikiot_e2e`, 4/4; `pos-combo`, `pos-serials` vẫn qua. `tsc` BE/FE sạch.
+- Chưa thử trên trình duyệt. Chưa có quyền riêng cho việc sửa giá ở quầy (đơn tay cũng chưa có) - ai bán được là sửa được giá.
+
+## 2026-12-14 - Quầy: chọn nhân viên bán hàng, quét serial ở ô tìm hàng
+
+- **Nhân viên bán hàng**: `POST /orders/pos` nhận `sellerId` (bỏ trống = người thu ngân). Quy tắc ai làm người bán được tách ra `orders/order-seller.ts` (`sellerWhere`, `assertSeller`, `listSellers`), dùng chung với form tạo đơn (`ManualOrderService.assertSeller` giờ gọi nó). Route mới `GET /orders/sellers` (`orders:create`) chỉ trả tên, vì thu ngân thường không có `users:read`. FE quầy: ô "Nhân viên bán hàng" dưới ô khách hàng (mặc định "Tôi"), riêng cho từng hoá đơn nháp; hoá đơn in tên người bán đã chọn.
+- **Quét serial ở quầy đi qua `orders`**: `GET /orders/pos/serials/:serial?branchId=` (tra) và `GET /orders/pos/serials?branchId=&productItemId=&q=` (gợi ý), quyền `orders:create`, cùng phạm vi chi nhánh với `createPosSale` (tách thành `assertPosBranch`). Quy tắc bán được: `posUnitProblem` / `posUnitWhere` trong `pos-serials.ts`. Lý do: dialog serial của quầy (làm sáng nay) tra qua `/stock-units` (cần `stock_units:read`), thu ngân thường không có quyền này nên bị 403 - đã chuyển dialog sang route mới.
+- **Ô tìm hàng ở quầy nhận serial**: Enter với mã không trùng mã hàng → tra serial; có thì thêm mặt hàng vào giỏ (hoặc +1 dòng đã có) và gán luôn serial; không có thì chọn hàng như cũ. Serial của thành phần combo vào dòng lẻ của SKU đó.
+- **Sửa test đã gãy từ lượt trước**: `test/smoke.e2e-spec.ts` "prices a sale from the catalogue, whatever the till claims" ghim quy tắc cũ (quầy bỏ qua `unitPrice`), gãy khi sửa bug giá thoả thuận sáng nay - lúc đó không chạy smoke. Đã viết lại: giá thoả thuận được ghi, `grandTotal` client gửi vẫn bị bỏ.
+- Test: unit `pos-serials.spec.ts` (thêm `posUnitProblem`), e2e `pos-serials` (tra/gợi ý, phạm vi chi nhánh), `pos-pricing` (người bán: ghi đúng, mặc định thu ngân, từ chối tài khoản nghỉ/không tồn tại, danh sách chỉ tên). Đã chạy: unit 1170/1170; e2e `pos-pricing`, `pos-serials`, `pos-combo`, `order-journey`, `order-edit`, `order-cancel`, `stock-lot-callers`, `stats-journal`, `smoke`, `di-check` đều qua; `pnpm run build` qua; `tsc` FE sạch.
+- Quét liên tiếp: mỗi Enter xoá ô ngay và xếp hàng lần tra, nên quét nhanh không mất lần nào.
+- Chưa thử trên trình duyệt.
+
+## 2026-12-14 - Form tạo đơn lấy người bán từ /orders/sellers; nút camera quét serial ở quầy
+
+- Form tạo đơn (`create-order-form.tsx`): ô "Nhân viên bán hàng" đọc `GET /orders/sellers` (chỉ cần `orders:create`), không còn dùng danh sách `/users` chung với ô người phụ trách. Nhân viên không có `users:read` giờ chọn được người bán. Ô người phụ trách vẫn đọc `/users`. Tên hiển thị dùng chung `sellerLabel` (`lib/api/order.ts`) với quầy; người đang đăng nhập có hậu tố "(tôi)".
+- Quầy: thêm nút "Quét serial" (camera) cạnh ô tìm hàng. Nút mở `SerialCameraDialog` và quét liên tục tới khi bấm Xong. Mỗi QR nhãn chiếc thêm một chiếc vào giỏ, kèm serial. Ô tìm hàng (máy quét/Enter) và camera đi chung `addSerialToCart`. `SerialCameraDialog.max` giờ không bắt buộc: không truyền thì không tự đóng.
+- Đã chạy: FE `tsc` sạch, eslint chỉ còn lỗi cũ. Chưa thử trên trình duyệt, chưa thử camera thật (camera chỉ mở trên https hoặc localhost).

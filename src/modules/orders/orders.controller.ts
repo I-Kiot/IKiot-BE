@@ -55,6 +55,8 @@ import {
   CancelPosSaleDto,
   CreatePosOrderDto,
   PayOfflineOrderDto,
+  PosSerialLookupQueryDto,
+  PosSerialQueryDto,
   UpdateOrderStatusDto,
 } from './dto/order.dto';
 import { PackOrderDto } from './dto/pack-order.dto';
@@ -184,6 +186,32 @@ export class OrderController {
     return this.service.createPosSale(user, requireTenantId(user), dto);
   }
 
+  /** Gợi ý serial bán được ở chi nhánh, cho dialog serial của quầy. */
+  @Permissions('orders', 'create')
+  @Get('pos/serials')
+  suggestPosSerials(
+    @CurrentUser() user: AuthUser,
+    @Query() query: PosSerialQueryDto,
+  ) {
+    return this.service.suggestPosSerials(user, requireTenantId(user), query);
+  }
+
+  /** Tra serial vừa quét ở quầy: mặt hàng nào, bán được ở chi nhánh này không. */
+  @Permissions('orders', 'create')
+  @Get('pos/serials/:serial')
+  lookupPosSerial(
+    @CurrentUser() user: AuthUser,
+    @Param('serial') serial: string,
+    @Query() query: PosSerialLookupQueryDto,
+  ) {
+    return this.service.lookupPosSerial(
+      user,
+      requireTenantId(user),
+      query.branchId,
+      serial,
+    );
+  }
+
   /** Huỷ đơn quầy đang chờ QR; người chỉ có `orders:create` chỉ huỷ được đơn của mình. */
   @Permissions('orders', 'create', 'update')
   @HttpCode(HttpStatus.OK)
@@ -226,6 +254,13 @@ export class OrderController {
   }
 
   /** Chi nhánh và kho mà đơn lấy hàng được, cho ô "Nguồn hàng" khi tạo / sửa đơn. Khai báo trên `:id`. */
+  /** Người chọn được làm nhân viên bán hàng (quầy và form tạo đơn), chỉ tên. Khai báo trên `:id`. */
+  @Permissions('orders', 'create')
+  @Get('sellers')
+  sellers(@CurrentUser() user: AuthUser) {
+    return this.service.listSellers(requireTenantId(user));
+  }
+
   @Permissions('orders', 'create', 'update')
   @Get('source-locations')
   sourceLocations(@CurrentUser() user: AuthUser) {

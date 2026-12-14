@@ -1,3 +1,10 @@
+import {
+  posSerialPlan,
+  posUnitProblem,
+  posUnitWhere,
+  serialsReservedElsewhere,
+} from './pos-serials';
+import { assertSeller, listSellers } from './order-seller';
 import { debtViewOf } from './order-read.mapper';
 import { postingOf } from '../../common/utils/tenant-scope';
 import { LocationType } from '../../common/constants/location-type';
@@ -80,6 +87,7 @@ import {
   CancelPosSaleDto,
   CreatePosOrderDto,
   PayOfflineOrderDto,
+  PosSerialQueryDto,
   QueryOrderDto,
 } from './dto/order.dto';
 import type { Inventory, Prisma } from '../../../generated/prisma/client';
@@ -140,26 +148,22 @@ export class OrderService {
     private readonly units: StockUnitLedger,
   ) {}
 
-  /** Bán tại quầy: thu tiền và trừ kho ngay. */
-  async createPosSale(
+  /** Chi nhánh bán tại quầy: trong phạm vi của người bán, và là chi nhánh thật (kho chỉ tạo đơn tay). */
+  private async assertPosBranch(
     user: AuthUser,
     tenantId: string,
-    dto: CreatePosOrderDto,
+    branchId: string,
   ) {
-    const userId = user.userId;
-    // Kiểm phạm vi chi nhánh khi lên đơn.
     const scope = this.branchScope(user);
-    if (scope.branchId !== undefined && dto.branchId !== scope.branchId) {
+    if (scope.branchId !== undefined && branchId !== scope.branchId) {
       throw new ForbiddenException({
         code: ErrorCode.ORDER_BRANCH_DENIED,
         message: 'You can only create orders for your own branch',
       });
     }
-
-    // Bán tại quầy vẫn chỉ ở chi nhánh; kho chỉ tạo đơn tay.
     const branch = await this.prisma.branch.findFirst({
       where: {
-        id: dto.branchId,
+        id: branchId,
         tenantId,
         location: { type: LocationType.BRANCH },
       },
@@ -170,9 +174,97 @@ export class OrderService {
         code: ErrorCode.BRANCH_NOT_FOUND,
         message: 'Branch not found',
       });
+  }
+
+  /**
+   * Quầy tra một serial vừa quét: chiếc thuộc mặt hàng nào, và bán được ở chi nhánh này không (`posUnitProblem`).
+   * Đi qua `orders:create` chứ không qua `/stock-units` (cần `stock_units:read`, thu ngân thường không có), và chỉ
+   * trả đủ để thêm vào giỏ. Khớp không phân biệt hoa thường, như chỉ mục duy nhất của serial; trả mã như đã lưu,
+   * vì lúc bán `takeUnits` khớp đúng từng chữ.
+   */
+  async lookupPosSerial(
+    user: AuthUser,
+    tenantId: string,
+    branchId: string,
+    serial: string,
+  ) {
+    await this.assertPosBranch(user, tenantId, branchId);
+    const unit = await this.prisma.stockUnit.findFirst({
+      where: {
+        tenantId,
+        serialCode: { equals: serial.trim(), mode: 'insensitive' },
+      },
+      select: {
+        serialCode: true,
+        productItemId: true,
+        status: true,
+        locationId: true,
+        lot: { select: { isSellable: true, orderItemId: true } },
+      },
+    });
+    if (!unit) {
+      throw new NotFoundException({
+        code: ErrorCode.STOCK_UNIT_NOT_FOUND,
+        message: 'Stock unit not found',
+      });
+    }
+    const problem = posUnitProblem(unit, branchId);
+    return {
+      serialCode: unit.serialCode,
+      productItemId: unit.productItemId,
+      available: problem === null,
+      problem,
+    };
+  }
+
+  /** Gợi ý serial bán được ở chi nhánh này, theo chữ đang gõ (dialog serial của quầy). */
+  async suggestPosSerials(
+    user: AuthUser,
+    tenantId: string,
+    query: PosSerialQueryDto,
+  ) {
+    await this.assertPosBranch(user, tenantId, query.branchId);
+    const units = await this.prisma.stockUnit.findMany({
+      where: {
+        tenantId,
+        ...posUnitWhere(query.branchId),
+        ...(query.productItemId ? { productItemId: query.productItemId } : {}),
+        ...(query.q
+          ? { serialCode: { contains: query.q.trim(), mode: 'insensitive' } }
+          : {}),
+      },
+      select: {
+        serialCode: true,
+        productItemId: true,
+        storageNode: { select: { code: true } },
+      },
+      orderBy: [{ lot: { receivedAt: 'asc' } }, { unitNo: 'asc' }],
+      take: query.limit ?? 8,
+    });
+    return units.map((unit) => ({
+      serialCode: unit.serialCode,
+      productItemId: unit.productItemId,
+      storageNodeCode: unit.storageNode?.code ?? null,
+    }));
+  }
+
+  /** Người chọn được làm nhân viên bán hàng, chỉ tên (`GET /orders/sellers`). */
+  listSellers(tenantId: string) {
+    return listSellers(this.prisma, tenantId);
+  }
+
+  /** Bán tại quầy: thu tiền và trừ kho ngay. */
+  async createPosSale(
+    user: AuthUser,
+    tenantId: string,
+    dto: CreatePosOrderDto,
+  ) {
+    const userId = user.userId;
+    await this.assertPosBranch(user, tenantId, dto.branchId);
 
     if (dto.customerId)
       await this.assertCustomerExists(tenantId, dto.customerId);
+    if (dto.sellerId) await assertSeller(this.prisma, tenantId, dto.sellerId);
     const isSepay = dto.paymentMethod === PaymentMethod.SEPAY;
     const banking = isSepay
       ? await requireTenantBanking(this.prisma, tenantId)
@@ -227,8 +319,8 @@ export class OrderService {
           userId,
           // Người lên đơn quầy là người phụ trách.
           assigneeId: userId,
-          // Đơn quầy: người bán là nhân viên bán hàng.
-          sellerId: userId,
+          // Nhân viên bán hàng: người thu ngân chọn, mặc định là chính họ.
+          sellerId: dto.sellerId ?? userId,
           confirmedById: userId,
           confirmedAt: now,
           fulfillmentType: FulfillmentType.TAKEAWAY,
@@ -272,15 +364,30 @@ export class OrderService {
         tenantId,
         created.items.map((item) => item.productItemId),
       );
+      // Serial quét ở quầy (không bắt buộc), ghép theo thứ tự dòng của `buildOrderItemRows`.
+      const scanned = posSerialPlan(
+        dto.items,
+        itemRows.map((row) => ({
+          id: row.id!,
+          productItemId: row.productItemId,
+          lineType: row.lineType!,
+          parentItemId: row.parentItemId,
+          quantity: row.quantity,
+        })),
+        serialIds,
+      );
       for (const item of created.items) {
         if (!STOCKED_LINE_TYPES.includes(item.lineType)) continue;
-        // SKU SERIAL: quầy không quét, hệ thống tự chọn chiếc rồi rút đúng lô của chúng.
+        // SKU SERIAL: chiếc đã quét trước, còn thiếu thì hệ thống tự chọn (chừa serial quét cho dòng khác), rồi rút
+        // đúng lô của chúng.
         const pick = serialIds.has(item.productItemId)
           ? await this.units.takeUnits(tx, {
               tenantId,
               productItemId: item.productItemId,
               locationId: dto.branchId,
               quantity: item.quantity,
+              serials: scanned.get(item.id),
+              reservedSerials: serialsReservedElsewhere(scanned, item.id),
               pool: 'SHELF',
               orderItemId: item.id,
               label: item.sku ?? item.productItemId,

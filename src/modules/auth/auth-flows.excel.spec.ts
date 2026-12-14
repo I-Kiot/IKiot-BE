@@ -823,11 +823,26 @@ describe('AuthService flows', () => {
         service.changePassword('U1', {
           currentPassword: 'Abc@12345',
           newPassword: 'Xyz@12345',
+          reEnterPassword: 'Xyz@12345',
         } as never),
       ).resolves.toEqual({ success: true });
       const data = prisma.user.update.mock.calls[0][0].data;
       expect(await bcrypt.compare('Xyz@12345', data.password)).toBe(true);
       expect(refreshTokens.revokeAllFor).toHaveBeenCalledWith('U1');
+    });
+    it('UTC035b: a confirmation that differs is refused before anything is read', async () => {
+      await expectRejects(
+        service.changePassword('U1', {
+          currentPassword: 'Abc@12345',
+          newPassword: 'Xyz@12345',
+          reEnterPassword: 'Xyz@1234',
+        } as never),
+        BadRequestException,
+        'PASSWORD_CONFIRMATION_MISMATCH',
+        'The password confirmation does not match',
+      );
+      expect(prisma.user.findUniqueOrThrow).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
     });
     it('UTC036: an account without a password', async () => {
       prisma.user.findUniqueOrThrow.mockResolvedValue({
@@ -838,6 +853,7 @@ describe('AuthService flows', () => {
         service.changePassword('U1', {
           currentPassword: 'x',
           newPassword: 'Xyz@12345',
+          reEnterPassword: 'Xyz@12345',
         } as never),
         BadRequestException,
         'PASSWORD_NOT_SET',
@@ -853,6 +869,7 @@ describe('AuthService flows', () => {
         service.changePassword('U1', {
           currentPassword: 'Wrong999',
           newPassword: 'Xyz@12345',
+          reEnterPassword: 'Xyz@12345',
         } as never),
         BadRequestException,
         'CURRENT_PASSWORD_INCORRECT',

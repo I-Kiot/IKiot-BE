@@ -14,6 +14,7 @@ import {
   parseDebtDueDate,
 } from './order-payment-terms';
 import { OrderService } from './orders.service';
+import { assertSeller } from './order-seller';
 import { OrderPricingService, type PricedLine } from './order-pricing.service';
 import { OrderCustomizationService } from './order-customization.service';
 import { OrderShortageAlerts } from './order-shortage-alerts';
@@ -518,23 +519,9 @@ export class ManualOrderService {
     }
   }
 
-  /** Kiểm nhân viên bán hàng là tài khoản còn hoạt động của shop, không ràng buộc nơi làm việc. */
-  async assertSeller(tenantId: string, sellerId: string) {
-    const seller = await this.prisma.user.findFirst({
-      where: {
-        id: sellerId,
-        tenantId,
-        status: UserStatus.ACTIVE,
-        systemRole: { in: [...ASSIGNABLE_ROLES] },
-      },
-      select: { id: true },
-    });
-    if (!seller) {
-      throw new BadRequestException({
-        code: ErrorCode.ORDER_SELLER_INVALID,
-        message: 'The sales person is not an active account of this shop',
-      });
-    }
+  /** Kiểm nhân viên bán hàng; quy tắc ở `order-seller.ts`, dùng chung với quầy. */
+  assertSeller(tenantId: string, sellerId: string) {
+    return assertSeller(this.prisma, tenantId, sellerId);
   }
 
   /** Danh sách người nhận được đơn tại nơi bán này. */

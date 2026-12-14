@@ -657,10 +657,11 @@ describe('PATCH /orders/:id – OrderEditService', () => {
     await prisma.user.delete({ where: { id: elsewhereId } });
   });
 
-  describe('who may change the person in charge (2026-11-08)', () => {
+  describe('who may change the person in charge (2026-12-04)', () => {
     const colleagueId = randomUUID();
     const strangerId = randomUUID();
-    // Nhân viên ở nơi bán, không có `orders:update`: chỉ được đổi khi đang phụ trách đơn.
+    // Từ 2026-12-04 chỉ chủ shop hoặc người có `orders:update` mới đổi được, kể cả người
+    // đang phụ trách: trước đó họ tự giao đi được và mất luôn quyền đổi lại.
     const asStaff = (userId: string, permissions: string[] = []) =>
       ({
         userId,
@@ -689,11 +690,30 @@ describe('PATCH /orders/:id – OrderEditService', () => {
 
     beforeEach(() => notify.mockClear());
 
-    it('lets the person in charge hand it on without orders:update, and tells both people', async () => {
+    it('refuses the person in charge without orders:update', async () => {
       const id = await createOrder({ assigneeId: staffId });
-      await edits.setAssignee(asStaff(staffId), tenantId, id, {
-        assigneeId: colleagueId,
-      });
+      expect(
+        await codeOf(
+          edits.setAssignee(asStaff(staffId), tenantId, id, {
+            assigneeId: colleagueId,
+          }),
+        ),
+      ).toBe(ErrorCode.ORDER_STEP_DENIED);
+      expect(
+        await codeOf(edits.listAssignees(asStaff(staffId), tenantId, id)),
+      ).toBe(ErrorCode.ORDER_STEP_DENIED);
+      expect((await orderRow(id)).assigneeId).toBe(staffId);
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('lets the person in charge with orders:update hand it on, and tells only the new one', async () => {
+      const id = await createOrder({ assigneeId: staffId });
+      await edits.setAssignee(
+        asStaff(staffId, ['orders:update']),
+        tenantId,
+        id,
+        { assigneeId: colleagueId },
+      );
       expect((await orderRow(id)).assigneeId).toBe(colleagueId);
       const sent = notify.mock.calls.map(
         ([input]: [{ recipientIds: string[]; type: string }]) => [
@@ -703,15 +723,6 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       );
       // Người tự giao lại không nhận thông báo "không còn phụ trách".
       expect(sent).toEqual([[colleagueId, 'ORDER_ASSIGNED']]);
-
-      // Đã giao đi thì hết quyền: người cũ không đổi lại được nữa.
-      expect(
-        await codeOf(
-          edits.setAssignee(asStaff(staffId), tenantId, id, {
-            assigneeId: staffId,
-          }),
-        ),
-      ).toBe(ErrorCode.ORDER_STEP_DENIED);
     });
 
     it('refuses someone who is neither in charge nor holds orders:update, and lets one who does', async () => {
@@ -742,7 +753,11 @@ describe('PATCH /orders/:id – OrderEditService', () => {
 
     it('lists the people who can take the order, marking the current one', async () => {
       const id = await createOrder({ assigneeId: staffId });
-      const people = await edits.listAssignees(asStaff(staffId), tenantId, id);
+      const people = await edits.listAssignees(
+        asStaff(staffId, ['orders:update']),
+        tenantId,
+        id,
+      );
       const ids = people.map((person) => person.id);
       expect(ids).toEqual(
         expect.arrayContaining([ownerId, staffId, colleagueId, strangerId]),
@@ -751,7 +766,7 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       expect(people.find((p) => p.id === ownerId)?.isOwner).toBe(true);
     });
 
-    it('still refuses once the order is shipping, even for the person in charge', async () => {
+    it('still refuses once the order is shipping, even with orders:update', async () => {
       const id = await createOrder({ assigneeId: staffId });
       await prisma.order.update({
         where: { id },
@@ -759,7 +774,7 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       });
       expect(
         await codeOf(
-          edits.setAssignee(asStaff(staffId), tenantId, id, {
+          edits.setAssignee(asStaff(staffId, ['orders:update']), tenantId, id, {
             assigneeId: colleagueId,
           }),
         ),

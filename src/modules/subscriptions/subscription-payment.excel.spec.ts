@@ -86,7 +86,11 @@ describe('Excel sheet Subscriptions - SepaySubscriptionService', () => {
 // Sheet Excel "Subscriptions" - handleSepayWebhook (UTC041-UTC049).
 describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
   let prisma: any;
-  let notifications: { tenantOwners: jest.Mock; notify: jest.Mock };
+  let notifications: {
+    tenantOwners: jest.Mock;
+    notify: jest.Mock;
+    notifySystem: jest.Mock;
+  };
   let realtime: { emitToRoom: jest.Mock };
   let service: SubscriptionBillingService;
   const saved = { ...process.env };
@@ -96,6 +100,7 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
     tenantId: 'T1',
     planId: 'PRO',
     subscriptionId: 'S1',
+    status: 'PENDING',
     amount: 500000,
     paymentReference: 'IKMS1A2B3C4D5E',
     ...over,
@@ -115,15 +120,22 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
     content: 'Thanh toan IKMS1A2B3C4D5E',
     transferAmount: 500000,
     referenceCode: 'FT123',
+    accountNumber: '999',
     ...over,
   });
 
+  // Từ 2026-11: mọi giao dịch vào tài khoản iKiot được ghi vào platform_sepay_transactions
+  // trước (khử trùng lặp), rồi hoá đơn PENDING mới được chiếm sang PAID bằng updateMany.
   beforeEach(() => {
     process.env.SEPAY_WEBHOOK_API_KEY = 'secret';
+    process.env.SEPAY_ACCOUNT_NUMBER = '999';
     prisma = {
       subscriptionInvoice: {
-        findFirst: jest.fn().mockResolvedValue(invoice()),
-        update: jest.fn().mockResolvedValue({}),
+        findUnique: jest.fn().mockResolvedValue(invoice()),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      platformSepayTransaction: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       plan: { findUnique: jest.fn().mockResolvedValue(plan()) },
       subscription: {
@@ -136,11 +148,12 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
           }),
         ),
       },
-      $transaction: jest.fn().mockImplementation((ops) => Promise.all(ops)),
     };
+    prisma.$transaction = jest.fn().mockImplementation((fn) => fn(prisma));
     notifications = {
       tenantOwners: jest.fn().mockResolvedValue(['O1', 'O2']),
       notify: jest.fn().mockResolvedValue({ notified: 2 }),
+      notifySystem: jest.fn().mockResolvedValue(undefined),
     };
     realtime = { emitToRoom: jest.fn() };
     service = new SubscriptionBillingService(
@@ -149,10 +162,16 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
       notifications as never,
       realtime as never,
     );
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
   afterEach(() => {
     process.env = { ...saved };
+    jest.restoreAllMocks();
   });
+
+  const ledgerOutcome = () =>
+    prisma.platformSepayTransaction.createMany.mock.calls[0][0].data[0]
+      .outcome as string;
 
   it('UTC041: a wrong API key is a 401', async () => {
     const run = service.handleSepayWebhook('wrong', incoming());
@@ -167,10 +186,20 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
     await expect(
       service.handleSepayWebhook('secret', incoming({ transferType: 'out' })),
     ).resolves.toEqual({ success: true });
-    expect(prisma.subscriptionInvoice.findFirst).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('UTC043: content without a reference is acknowledged', async () => {
+  it('UTC042b: a transfer into another account is ignored', async () => {
+    await expect(
+      service.handleSepayWebhook('secret', incoming({ accountNumber: '123' })),
+    ).resolves.toEqual({
+      success: true,
+      message: 'Not the platform account - ignored',
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('UTC043: content without a reference is recorded and reported to the operators', async () => {
     await expect(
       service.handleSepayWebhook(
         'secret',
@@ -178,43 +207,73 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
       ),
     ).resolves.toEqual({
       success: true,
-      message: 'No matching reference found',
+      message: 'No matching reference found - recorded for reconciliation',
     });
+    expect(ledgerOutcome()).toBe('NO_REFERENCE');
+    expect(prisma.subscriptionInvoice.findUnique).not.toHaveBeenCalled();
+    expect(notifications.notifySystem).toHaveBeenCalledTimes(1);
   });
 
-  it('UTC044: no PENDING invoice for the reference is acknowledged', async () => {
-    prisma.subscriptionInvoice.findFirst.mockResolvedValue(null);
+  it('UTC044: a reference with no invoice is recorded for reconciliation', async () => {
+    prisma.subscriptionInvoice.findUnique.mockResolvedValue(null);
     await expect(
       service.handleSepayWebhook('secret', incoming()),
     ).resolves.toEqual({
       success: true,
-      message: 'Invoice not found or already processed',
+      message: 'No invoice with this reference - recorded for reconciliation',
     });
-    expect(prisma.subscriptionInvoice.findFirst).toHaveBeenCalledWith({
-      where: { paymentReference: 'IKMS1A2B3C4D5E', status: 'PENDING' },
+    expect(prisma.subscriptionInvoice.findUnique).toHaveBeenCalledWith({
+      where: { paymentReference: 'IKMS1A2B3C4D5E' },
     });
+    expect(ledgerOutcome()).toBe('UNMATCHED');
   });
 
-  it('UTC045: an underpaid transfer is ignored and warned about', async () => {
-    const warn = jest
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => undefined);
+  it('UTC044b: an invoice that is no longer PENDING is not paid twice', async () => {
+    prisma.subscriptionInvoice.findUnique.mockResolvedValue(
+      invoice({ status: 'PAID' }),
+    );
+    const res = await service.handleSepayWebhook('secret', incoming());
+    expect(res.message).toBe(
+      'Invoice not pending - recorded for reconciliation',
+    );
+    expect(prisma.subscriptionInvoice.updateMany).not.toHaveBeenCalled();
+    expect(prisma.subscription.update).not.toHaveBeenCalled();
+  });
+
+  it('UTC045: an underpaid transfer keeps the invoice pending and records what arrived', async () => {
     await expect(
       service.handleSepayWebhook(
         'secret',
         incoming({ transferAmount: 499999 }),
       ),
-    ).resolves.toEqual({ success: true, message: 'Underpaid - ignored' });
-    expect(warn).toHaveBeenCalledWith(
-      'Underpaid invoice INV1. Expected 500000, got 499999',
+    ).resolves.toEqual({
+      success: true,
+      message: 'Underpaid - recorded, invoice stays pending',
+    });
+    expect(ledgerOutcome()).toBe('UNDERPAID');
+    expect(prisma.subscriptionInvoice.updateMany).toHaveBeenCalledWith({
+      where: { id: 'INV1', status: 'PENDING' },
+      data: { amountReceived: 499999 },
+    });
+    expect(prisma.subscription.update).not.toHaveBeenCalled();
+    expect(notifications.notifySystem).toHaveBeenCalledWith(
+      expect.objectContaining({ referenceId: 'INV1' }),
     );
-    expect(prisma.$transaction).not.toHaveBeenCalled();
-    warn.mockRestore();
+  });
+
+  it('UTC045b: a transfer SePay already delivered is acknowledged once', async () => {
+    prisma.platformSepayTransaction.createMany.mockResolvedValue({ count: 0 });
+    await expect(
+      service.handleSepayWebhook('secret', incoming()),
+    ).resolves.toEqual({ success: true, message: 'Duplicate transaction' });
+    expect(prisma.subscriptionInvoice.updateMany).not.toHaveBeenCalled();
+    expect(notifications.notify).not.toHaveBeenCalled();
   });
 
   it('UTC046: payment of an upgrade activates the subscription', async () => {
     const res = await service.handleSepayWebhook('secret', incoming());
     expect(res).toEqual({ success: true, message: 'Subscription activated' });
+    expect(ledgerOutcome()).toBe('ACTIVATED');
     const { data } = prisma.subscription.update.mock.calls[0][0];
     expect(data).toEqual(
       expect.objectContaining({
@@ -234,8 +293,8 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
         changedById: null,
       }),
     );
-    expect(prisma.subscriptionInvoice.update).toHaveBeenCalledWith({
-      where: { id: 'INV1' },
+    expect(prisma.subscriptionInvoice.updateMany).toHaveBeenCalledWith({
+      where: { id: 'INV1', status: 'PENDING' },
       data: expect.objectContaining({
         status: 'PAID',
         transactionRef: 'FT123',
@@ -291,7 +350,6 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
       service.handleSepayWebhook('secret', incoming()),
     ).resolves.toEqual({ success: false, message: 'Plan not found' });
     expect(error).toHaveBeenCalled();
-    error.mockRestore();
   });
 });
 
