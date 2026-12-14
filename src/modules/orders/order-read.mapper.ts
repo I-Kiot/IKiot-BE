@@ -167,11 +167,13 @@ function toLine(
     ...rest
   } = item;
   // Giữ dạng `productItem` cũ mà POS đang đọc.
-  const { product, ...productItemRef } = productItem;
+  const { product, trackingMode, ...productItemRef } = productItem;
   return {
     ...rest,
     productItem: productItemRef,
     isManufacturable: product.isManufacturable,
+    // SERIAL: dòng quét được serial lúc đóng gói (không bắt buộc, thiếu thì hệ thống tự gán).
+    trackingMode,
     listUnitPrice: num(listUnitPrice),
     unitPrice: num(unitPrice),
     unitCostPrice: numOrNull(unitCostPrice),

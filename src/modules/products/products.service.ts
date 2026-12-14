@@ -1,3 +1,4 @@
+import { TrackingMode } from '../../common/constants/stock-unit';
 import {
   BadRequestException,
   ConflictException,
@@ -193,7 +194,7 @@ interface ItemStock {
   leaves?: ComboLeaf[];
 }
 
-/** Món lá của combo làm riêng được khi tạo đơn (PRODUCT, sản phẩm bật `isManufacturable`). */
+/** Món lá của combo: làm riêng được (`madeToOrderComponents`) hoặc theo dõi serial (`serialComponents`). */
 export interface MadeToOrderComponent {
   productItemId: string;
   sku: string | null;
@@ -456,6 +457,7 @@ export class ProductService {
       items,
       stock,
     );
+    const serialParts = await this.serialComponents(tenantId, items, stock);
 
     const data = rows.map(({ brand, ...product }) => {
       const own = items
@@ -463,8 +465,12 @@ export class ProductService {
         .map((item) => ({
           ...this.toItemResponse(item, stock.get(item.id), stock),
           // Màn tạo đơn: món nào của combo làm riêng được; rỗng thì không có nút làm riêng.
+          // Quầy: món nào của combo theo dõi từng chiếc, để quét serial (không bắt buộc) lúc bán.
           ...(item.itemType === ProductItemType.COMBO
-            ? { madeToOrderComponents: madeToOrder.get(item.id) ?? [] }
+            ? {
+                madeToOrderComponents: madeToOrder.get(item.id) ?? [],
+                serialComponents: serialParts.get(item.id) ?? [],
+              }
             : {}),
         }));
       return {
@@ -1645,6 +1651,59 @@ export class ProductService {
         combo.id,
         (stock.get(combo.id)?.leaves ?? [])
           .filter((leaf) => manufacturable.has(leaf.item.id))
+          .map((leaf) => ({
+            productItemId: leaf.item.id,
+            sku: leaf.item.sku,
+            productName: leaf.item.productName,
+            quantity: leaf.quantity,
+          })),
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Món lá của từng combo đang theo dõi từng chiếc (SERIAL): các dòng con `COMBO_COMPONENT` mà quầy quét được serial
+   * (`componentSerials` của `POST /orders/pos`). Cùng các lá `buildOrderItemRows` tạo, chỉ PRODUCT. Một truy vấn cho cả trang.
+   */
+  private async serialComponents(
+    tenantId: string,
+    items: { id: string; itemType: string }[],
+    stock: ReadonlyMap<string, ItemStock>,
+  ): Promise<Map<string, MadeToOrderComponent[]>> {
+    const result = new Map<string, MadeToOrderComponent[]>();
+    const combos = items.filter(
+      (item) => item.itemType === ProductItemType.COMBO,
+    );
+    const leafIds = new Set(
+      combos.flatMap(
+        (combo) =>
+          stock
+            .get(combo.id)
+            ?.leaves?.filter(
+              (leaf) => leaf.item.itemType === ProductItemType.PRODUCT,
+            )
+            .map((leaf) => leaf.item.id) ?? [],
+      ),
+    );
+    if (leafIds.size === 0) return result;
+    const tracked = new Set(
+      (
+        await this.prisma.productItem.findMany({
+          where: {
+            tenantId,
+            id: { in: [...leafIds] },
+            trackingMode: TrackingMode.SERIAL,
+          },
+          select: { id: true },
+        })
+      ).map((row) => row.id),
+    );
+    for (const combo of combos) {
+      result.set(
+        combo.id,
+        (stock.get(combo.id)?.leaves ?? [])
+          .filter((leaf) => tracked.has(leaf.item.id))
           .map((leaf) => ({
             productItemId: leaf.item.id,
             sku: leaf.item.sku,

@@ -46,6 +46,11 @@ export interface TakeUnitsArgs {
   exactOrderItem?: boolean;
   /** Tên dòng để đưa vào thông báo lỗi. */
   label?: string;
+  /**
+   * Serial đã quét cho dòng khác chưa rút (cùng đơn, cùng SKU): phần tự chọn bỏ qua chúng, kẻo lấy mất chiếc của
+   * dòng sau. Không kiểm gì thêm - serial lạ chỉ đơn giản không khớp chiếc nào.
+   */
+  reservedSerials?: readonly string[];
 }
 
 export interface PickedUnit {
@@ -280,6 +285,13 @@ export class StockUnitLedger {
         taken.size > 0
           ? Prisma.sql`AND u.id NOT IN (${Prisma.join([...taken])})`
           : Prisma.empty;
+      const reserved = (args.reservedSerials ?? []).filter(
+        (code) => !serials.includes(code),
+      );
+      const excludeReserved =
+        reserved.length > 0
+          ? Prisma.sql`AND u.serial_code NOT IN (${Prisma.join(reserved)})`
+          : Prisma.empty;
       const packedFilter =
         pool === 'PACKED' && orderItemId
           ? Prisma.sql`AND u.order_item_id = ${orderItemId}`
@@ -300,7 +312,7 @@ export class StockUnitLedger {
           AND u.location_id = ${locationId}
           AND u.status = ${fromStatus}
           AND l.is_sellable = ${sellable}
-          ${lotFilter()} ${packedFilter} ${exclude}
+          ${lotFilter()} ${packedFilter} ${exclude} ${excludeReserved}
         ${orderBy}
         LIMIT ${need}
         FOR UPDATE OF u`);

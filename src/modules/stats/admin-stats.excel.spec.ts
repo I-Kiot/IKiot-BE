@@ -172,13 +172,19 @@ describe('Excel sheet Stats - getOverview', () => {
     });
   });
 
-  it('UTC027: SePay linked counts tenants with a non-empty key', async () => {
+  it('UTC027: SePay linked counts tenants with a non-empty key or a linked date', async () => {
     tenantCounts(5, 0, 0, 2);
     const res = await service.getOverview(query());
     expect(res.sepay).toEqual({ linked: 2, total: 5 });
+    // Cùng quy tắc với isSepayLinked: có key không rỗng, hoặc có ngày liên kết.
     expect(prisma.tenant.count.mock.calls[3][0].where).toEqual({
-      bankingSepayWebhookApiKey: { not: null },
-      NOT: { bankingSepayWebhookApiKey: '' },
+      OR: [
+        {
+          bankingSepayWebhookApiKey: { not: null },
+          NOT: { bankingSepayWebhookApiKey: '' },
+        },
+        { bankingSepayLinkedAt: { not: null } },
+      ],
     });
   });
 

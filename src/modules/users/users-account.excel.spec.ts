@@ -63,9 +63,8 @@ describe('Excel sheet UsersPermissions - staff account', () => {
             Promise.resolve({ id: 'S1', ...data }),
           ),
       },
-      leaveRequest: { count: jest.fn().mockResolvedValue(0) },
-      branch: { count: jest.fn().mockResolvedValue(0) },
-      warehouse: { count: jest.fn().mockResolvedValue(0) },
+      // Chi nhánh và kho là một bảng Location (2026-09-29); đơn nghỉ đã bỏ (2026-10-01).
+      location: { count: jest.fn().mockResolvedValue(0) },
     };
     notifications = { notify: jest.fn().mockResolvedValue({ notified: 1 }) };
     refreshTokens = { revokeAllFor: jest.fn().mockResolvedValue(undefined) };
@@ -197,13 +196,16 @@ describe('Excel sheet UsersPermissions - staff account', () => {
       prisma.user.findFirst.mockResolvedValue(
         staff({ status: 'ACTIVE', password: 'hash' }),
       );
-      prisma.branch.count.mockResolvedValue(1);
+      prisma.location.count.mockResolvedValue(1);
       await expectRejects(
         service.deactivateAccount(owner, 'T1', 'S1'),
         ConflictException,
         'STAFF_IS_LOCATION_MANAGER',
         'This employee manages a branch or a warehouse. Appoint somebody else first.',
       );
+      expect(prisma.location.count).toHaveBeenCalledWith({
+        where: { tenantId: 'T1', managerId: 'S1' },
+      });
       expect(prisma.user.update).not.toHaveBeenCalled();
     });
   });
