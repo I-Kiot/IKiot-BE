@@ -4,6 +4,7 @@ import {
   REFERENCE_PREFIX,
 } from '../../common/utils/reference-generator';
 import { normalizeAccountNumber } from '../../common/utils/bank-account';
+import { secretEquals } from '../../common/utils/secret-compare';
 
 // Thanh toán gói qua SePay vào tài khoản iKiot.
 @Injectable()
@@ -24,7 +25,7 @@ export class SepaySubscriptionService {
 
   verifyWebhookKey(receivedKey: string): boolean {
     const expectedKey = process.env.SEPAY_WEBHOOK_API_KEY ?? '';
-    return Boolean(expectedKey) && receivedKey === expectedKey;
+    return secretEquals(receivedKey, expectedKey);
   }
 
   /** Kiểm tài khoản nhận là của iKiot. */
