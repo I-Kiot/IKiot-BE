@@ -15,6 +15,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
@@ -468,6 +469,8 @@ export class SepayOrderWebhookController {
   @RawResponse()
   @Public()
   @HttpCode(HttpStatus.OK)
+  // Webhook ngân hàng có thể dồn nhiều giao dịch cùng lúc; đã xác thực bằng API key.
+  @SkipThrottle()
   @Post('order')
   async handle(
     @Headers('authorization') authHeader: string | undefined,

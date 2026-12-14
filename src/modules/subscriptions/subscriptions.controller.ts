@@ -9,6 +9,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { SubscriptionService } from './subscriptions.service';
 import { SubscriptionBillingService } from './subscription-billing.service';
@@ -110,6 +111,8 @@ export class SubscriptionController {
   @RawResponse()
   @Public()
   @HttpCode(HttpStatus.OK)
+  // Webhook ngân hàng có thể dồn nhiều giao dịch cùng lúc; đã xác thực bằng API key.
+  @SkipThrottle()
   @Post('webhook/sepay')
   webhook(
     @Headers('authorization') authHeader: string | undefined,

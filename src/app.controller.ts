@@ -1,4 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import { limitPerMinute, ROUTE_LIMITS } from './common/throttle/throttle';
 import { ApiTags } from '@nestjs/swagger';
 import { AppService } from './app.service';
 import { Public } from './common/decorators/public.decorator';
@@ -20,6 +22,7 @@ export class AppController {
   /** Bí danh của `/` ở đường dẫn mà probe của iKiotMS-BE đang gọi, để các uptime check cũ vẫn chạy. */
   @Public()
   @RawResponse()
+  @SkipThrottle()
   @Get('health')
   health() {
     return this.appService.health();
@@ -28,6 +31,7 @@ export class AppController {
   /** Readiness cho deploy: 200 khi DB trả lời và đủ migration, ngược lại 503. */
   @Public()
   @RawResponse()
+  @SkipThrottle()
   @Get('health/ready')
   ready() {
     return this.appService.ready();
@@ -35,6 +39,7 @@ export class AppController {
 
   /** Ném lỗi có chủ đích để kiểm tra Sentry nhận được lỗi. */
   @Public()
+  @Throttle(limitPerMinute(ROUTE_LIMITS.debug))
   @Get('debug-sentry')
   getError() {
     throw new Error('My first Sentry error!');
