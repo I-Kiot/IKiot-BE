@@ -69,9 +69,13 @@ import { SentryModule } from '@sentry/nestjs/setup';
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
     // Giới hạn tần suất gọi API; mức riêng từng route đặt bằng @Throttle.
-    ThrottlerModule.forRoot([
-      { name: 'default', ttl: THROTTLE_TTL_MS, limit: DEFAULT_LIMIT },
-    ]),
+    ThrottlerModule.forRoot({
+      throttlers: [
+        { name: 'default', ttl: THROTTLE_TTL_MS, limit: DEFAULT_LIMIT },
+      ],
+      // Test e2e gọi HTTP dồn dập từ một IP; hành vi chặn đã có unit test riêng.
+      skipIf: () => process.env.NODE_ENV === 'test',
+    }),
     DiscoveryModule,
     PrismaModule,
     RedisModule,
