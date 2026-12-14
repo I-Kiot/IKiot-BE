@@ -25,16 +25,29 @@ async function bootstrap() {
   const trustProxy = process.env.TRUST_PROXY?.trim();
   app.set('trust proxy', trustProxy ? Number(trustProxy) : false);
 
+  // Production không có Swagger: API chỉ trả JSON nên CSP chặn mọi tài nguyên và mọi khung nhúng.
+  const exposeDocs = process.env.NODE_ENV !== 'production';
   app.use(
     helmet({
-      // CSP cho Swagger UI.
       contentSecurityPolicy: {
-        directives: {
-          defaultSrc: [`'self'`],
-          styleSrc: [`'self'`, `'unsafe-inline'`],
-          imgSrc: [`'self'`, 'data:', 'validator.swagger.io'],
-          scriptSrc: [`'self'`, `https: 'unsafe-inline'`],
-        },
+        useDefaults: false,
+        directives: exposeDocs
+          ? {
+              // CSP đủ cho Swagger UI phục vụ tại chỗ, không nạp script từ nguồn ngoài.
+              defaultSrc: [`'self'`],
+              styleSrc: [`'self'`, `'unsafe-inline'`],
+              imgSrc: [`'self'`, 'data:'],
+              scriptSrc: [`'self'`, `'unsafe-inline'`],
+              frameAncestors: [`'none'`],
+              objectSrc: [`'none'`],
+              baseUri: [`'self'`],
+            }
+          : {
+              defaultSrc: [`'none'`],
+              frameAncestors: [`'none'`],
+              baseUri: [`'none'`],
+              formAction: [`'none'`],
+            },
       },
     }),
   );
@@ -48,21 +61,24 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  const config = new DocumentBuilder()
-    .setTitle('iKiotMS API')
-    .setDescription(
-      'NestJS/Prisma rewrite of iKiotMS-BE - see CLAUDE.md for scope and what is still unported.',
-    )
-    .setVersion('0.1')
-    .addBearerAuth(
-      { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
-      'bearer',
-    )
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('docs', app, document);
-  // Phục vụ docs ở cả /docs và /api-docs.
-  SwaggerModule.setup('api-docs', app, document);
+  // Tài liệu API chỉ mở ngoài production, để không lộ toàn bộ route và DTO.
+  if (exposeDocs) {
+    const config = new DocumentBuilder()
+      .setTitle('iKiotMS API')
+      .setDescription(
+        'NestJS/Prisma rewrite of iKiotMS-BE - see CLAUDE.md for scope and what is still unported.',
+      )
+      .setVersion('0.1')
+      .addBearerAuth(
+        { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+        'bearer',
+      )
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('docs', app, document);
+    // Phục vụ docs ở cả /docs và /api-docs.
+    SwaggerModule.setup('api-docs', app, document);
+  }
 
   await app.listen(process.env.PORT ?? 3000);
 }
