@@ -5,6 +5,7 @@ import {
   REFERENCE_PREFIX,
 } from '../../common/utils/reference-generator';
 import { normalizeAccountNumber } from '../../common/utils/bank-account';
+import { secretEquals } from '../../common/utils/secret-compare';
 import { NotificationService } from '../notifications/notifications.service';
 import { SepayRejectReason } from '../../common/constants/payment-method';
 import { recordUnmatchedTransfer, type SepayTransfer } from './sepay-qr';
@@ -32,8 +33,8 @@ export class SepayOrderService {
 
   /** Webhook đang dùng key dùng chung của nền tảng (chứ không phải key riêng của một shop). */
   isSharedKey(apiKey: string): boolean {
-    const sharedKey = process.env.SEPAY_ORDER_WEBHOOK_API_KEY?.trim();
-    return !!sharedKey && apiKey === sharedKey;
+    const sharedKey = process.env.SEPAY_ORDER_WEBHOOK_API_KEY?.trim() ?? '';
+    return secretEquals(apiKey, sharedKey);
   }
 
   /** Ghi sổ tiền về không gắn được đơn. */

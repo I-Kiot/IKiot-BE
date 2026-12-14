@@ -10,6 +10,8 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { limitPerMinute, ROUTE_LIMITS } from '../../common/throttle/throttle';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AIChatHistoryService } from './ai-chat-histories.service';
 import { ChatDto, RenameConversationDto } from './dto/ai-chat.dto';
@@ -28,6 +30,7 @@ export class AIChatHistoryController {
   /** Dùng `create` thay vì `read`: route này ghi hội thoại, gọi API tính phí và đọc dữ liệu của shop. */
   @Permissions('ai_chat', 'create')
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.aiChat))
   @Post('chat')
   chat(@CurrentUser() user: AuthUser, @Body() dto: ChatDto) {
     return this.service.chat(user, dto);

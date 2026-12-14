@@ -9,6 +9,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -23,6 +24,7 @@ import {
 } from './dto/session.dto';
 import { FirebaseLoginDto } from './dto/firebase-login.dto';
 import { Public } from '../../common/decorators/public.decorator';
+import { limitPerMinute, ROUTE_LIMITS } from '../../common/throttle/throttle';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthUser } from '../../common/types/auth-user.type';
 
@@ -34,6 +36,7 @@ export class AuthController {
   /** Kiểm số điện thoại / tên shop còn trống cho form đăng ký. */
   @Public()
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.lookup))
   @Post('check-availability')
   checkAvailability(@Body() dto: CheckAvailabilityDto) {
     return this.authService.checkAvailability(dto);
@@ -41,12 +44,14 @@ export class AuthController {
 
   /** Tạo chủ shop chưa xác minh và gửi OTP qua email; chưa có token, nhận phiên ở /auth/login/verify-otp. */
   @Public()
+  @Throttle(limitPerMinute(ROUTE_LIMITS.sendOtp))
   @Post('register')
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
 
   @Public()
+  @Throttle(limitPerMinute(ROUTE_LIMITS.login))
   @Post('login')
   login(@Body() dto: LoginDto, @Headers('user-agent') userAgent?: string) {
     return this.authService.login(dto, userAgent);
@@ -54,6 +59,7 @@ export class AuthController {
 
   /** Đổi challenge token + mã OTP lấy phiên đăng nhập. Lưu user-agent vào phiên như login. */
   @Public()
+  @Throttle(limitPerMinute(ROUTE_LIMITS.login))
   @Post('login/verify-otp')
   verifyLoginOtp(
     @Body() dto: VerifyOtpDto,
@@ -64,12 +70,14 @@ export class AuthController {
 
   @Public()
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.sendOtp))
   @Post('resend-otp')
   resendOtp(@Body() dto: ResendOtpDto) {
     return this.authService.resendOtp(dto);
   }
 
   @Public()
+  @Throttle(limitPerMinute(ROUTE_LIMITS.login))
   @Post('firebase-login')
   firebaseLogin(
     @Body() dto: FirebaseLoginDto,
@@ -80,6 +88,7 @@ export class AuthController {
 
   @Public()
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.refresh))
   @Post('refresh')
   refresh(
     @Body() dto: RefreshTokenDto,
@@ -98,6 +107,7 @@ export class AuthController {
 
   @Public()
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.sendOtp))
   @Post('send-forgot-password-otp')
   sendForgotPasswordOtp(@Body() dto: ForgotPasswordDto) {
     return this.authService.sendForgotPasswordOtp(dto);
@@ -105,6 +115,7 @@ export class AuthController {
 
   @Public()
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.login))
   @Post('verify-forgot-password-otp')
   verifyForgotPasswordOtp(@Body() dto: VerifyOtpDto) {
     return this.authService.verifyForgotPasswordOtp(dto);
@@ -112,6 +123,7 @@ export class AuthController {
 
   @Public()
   @HttpCode(HttpStatus.OK)
+  @Throttle(limitPerMinute(ROUTE_LIMITS.login))
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto);
@@ -130,6 +142,7 @@ export class AuthController {
   }
 
   @ApiBearerAuth('bearer')
+  @Throttle(limitPerMinute(ROUTE_LIMITS.login))
   @Post('change-password')
   changePassword(
     @CurrentUser() user: AuthUser,

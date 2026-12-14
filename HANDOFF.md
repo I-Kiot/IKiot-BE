@@ -1478,3 +1478,31 @@ Quyết định kỹ thuật phát sinh:
 - FE: nút bút chì ở dòng "Nguồn mã" trong sheet chi tiết chiếc, hỏi serial đúng và lý do, sau đó nhắc in lại nhãn.
 - Chưa chạy test (đã viết thêm một case trong `test/stock-units-manufacturer-serial.e2e-spec.ts`) và chưa chạy cả hai migration mới: Postgres local và Docker đang tắt.
 
+
+## 2026-12-14 - Gia cố bảo mật sau audit (F1, F2, F4, F5, F6, F7)
+
+Nhánh `feat/hungld-security-hardening` ở BE và FE (base `dev`). Báo cáo audit đầy đủ nằm ngoài repo: `~/Desktop/Personal/security-audit-2026-12-14.md`.
+
+**Đã làm**
+- **F1 – Socket.IO**: `realtime.gateway.ts` chỉ nhận access token (từ chối token có `type`: `otp_challenge`, `password_reset`, `refresh`), giống `JwtStrategy`. Trước đây route công khai `POST /auth/send-forgot-password-otp` trả challenge token ký cùng khoá, đủ để vào phòng `tenant:` / `user:` / `admin` chỉ với email nạn nhân. Socket còn tự ngắt đúng lúc access token hết hạn (`WeakMap` hẹn giờ, huỷ khi ngắt kết nối).
+- **F2 – Rate limit**: thêm `@nestjs/throttler` 6.8, guard `AppThrottlerGuard` (`src/common/throttle/throttle.ts`) đăng ký sau `JwtAuthGuard` / `PermissionsGuard`; đếm theo `userId` khi đã đăng nhập, theo IP khi chưa (lấy IP qua `trust proxy`). Mức chung 600 lần / phút. Mức riêng mỗi phút: đăng nhập / xác minh OTP / đặt lại / đổi mật khẩu / firebase-login 10; gửi OTP / đăng ký / quên mật khẩu / gửi lại OTP 5; `check-availability` 20; `refresh` 30; `POST /ai/chat` 20; `POST /uploads` 60; `GET /debug-sentry` 3. Bỏ qua: 2 webhook SePay, `/health`, `/health/ready`. Vượt ngưỡng trả 429 với mã mới `TOO_MANY_REQUESTS`. Tắt khi `NODE_ENV=test`.
+- **F4 + F7**: `main.ts` chỉ dựng Swagger (`/docs`, `/api-docs`) khi `NODE_ENV !== 'production'`. CSP production: `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. Ngoài production giữ CSP đủ cho Swagger UI nhưng bỏ `https:` khỏi `script-src` và ảnh từ `validator.swagger.io`.
+- **F6**: `src/common/utils/secret-compare.ts` (`secretEquals`, so SHA-256 bằng `timingSafeEqual`) dùng cho key webhook SePay gói (`sepay-subscription.service.ts`) và key webhook đơn dùng chung (`sepay-order.service.ts`).
+- **F5 (FE)**: `next.config.ts` thêm `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, tắt `X-Powered-By`. FE không tự nhúng iframe nên không vỡ gì. `error-codes.ts` có câu cho `TOO_MANY_REQUESTS`.
+
+**Quyết định**
+- Chỉ sửa lỗi kỹ thuật, không đổi nghiệp vụ.
+- Ngưỡng rate limit rộng cho route thường (quầy, nhập Excel, app shipper, màn QR gọi lại 15 giây; nhân viên dùng chung IP cửa hàng không chặn lẫn nhau vì đếm theo user), chặt cho route auth / AI / debug.
+- Bộ đếm rate limit lưu trong bộ nhớ của tiến trình: đúng khi chạy một instance BE. Chạy nhiều instance thì cần storage Redis cho throttler.
+- Chưa làm (đợt sau): F3 (mật khẩu ADMIN cố định trong `prisma/seed.ts` – kiểm DB thật còn tài khoản `0000000000` mặc định không), F5b (refresh token sang cookie HttpOnly), F6b (lưu hash key webhook từng shop – thay đổi trải nghiệm, cần hỏi chủ dự án), CSP đầy đủ cho FE, khoá tài khoản theo SĐT / email sau nhiều lần sai, gỡ route `debug-sentry`.
+
+**Đã kiểm chứng**
+- `tsc`, eslint các file sửa, `check-permissions` sạch; FE `tsc` sạch.
+- Unit: `realtime.gateway.spec` (từ chối 3 loại token, ngắt khi hết hạn, huỷ hẹn giờ), `throttle.spec`, `secret-compare.spec`, `src/modules/subscriptions` + `orders/sepay`: qua, trừ 7 ca `subscription-payment.excel.spec` (UTC043–049) đã fail sẵn trên `dev`.
+- E2E `di-check`, `smoke`, `order-reads` trên `ikiot_e2e`: 83/83.
+- Chạy tay trên BE dev: `/auth/check-availability` lần 21 trong một phút trả 429 `TOO_MANY_REQUESTS`; `/docs` vẫn mở. Bản build chạy `NODE_ENV=production`: `/docs`, `/api-docs` trả 404, CSP đúng như trên. FE dev trả đủ 4 header mới.
+
+**Chưa kiểm chứng / còn lại**
+- Chưa chạy toàn bộ e2e.
+- Chưa thử app mobile và FE thật qua socket sau thay đổi F1 (cả hai đều gửi access token nên dự kiến không ảnh hưởng).
+- Reverse proxy production phải đặt đúng `TRUST_PROXY`, nếu không mọi người dùng chưa đăng nhập bị đếm chung một IP của proxy.
