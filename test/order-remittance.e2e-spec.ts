@@ -305,6 +305,23 @@ describe('POST /orders/:id/confirm-remittance – OrderRemittanceService', () =>
     expect(orderId).toBeDefined();
   });
 
+  it('marks a cash delivery in the shipper history as not handed over until the owner confirms it', async () => {
+    const { orderId, shipmentId } = await shippingOrder();
+    await delivery.deliver(owner, tenantId, shipmentId, {
+      proofPhotoUrls: proof,
+      paymentMethod: DeliveryCollectionMethod.CASH,
+      collectedAmount: 7_000_000,
+    });
+    const rowOf = async () =>
+      (
+        await delivery.listMyHistory(owner, tenantId, { page: 1, limit: 50 })
+      ).data.find((r) => r.id === shipmentId)?.collection?.remittanceStatus;
+    expect(await rowOf()).toBe(RemittanceStatus.PENDING);
+
+    await confirm(orderId, 7_000_000, 'Đã nhận');
+    expect(await rowOf()).toBe(RemittanceStatus.RECEIVED);
+  });
+
   it('completes a cash delivery once the owner has all of it, recording who and when', async () => {
     const orderId = await deliveredOrder(DeliveryCollectionMethod.CASH);
     const before = await orderOf(orderId);
