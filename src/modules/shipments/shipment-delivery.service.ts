@@ -217,11 +217,22 @@ export class ShipmentDeliveryService {
         },
       },
       orderBy: { createdAt: 'desc' },
-      select: { orderId: true, method: true, amount: true, status: true },
+      select: {
+        orderId: true,
+        method: true,
+        amount: true,
+        status: true,
+        remittanceStatus: true,
+      },
     });
     const collectionByOrder = new Map<
       string,
-      { method: string; amount: number; status: string }
+      {
+        method: string;
+        amount: number;
+        status: string;
+        remittanceStatus: string;
+      }
     >();
     for (const payment of payments) {
       if (collectionByOrder.has(payment.orderId)) continue; // Dòng đầu là mới nhất, nên bỏ qua các dòng sau.
@@ -229,6 +240,8 @@ export class ShipmentDeliveryService {
         method: payment.method,
         amount: Number(payment.amount),
         status: payment.status,
+        // PENDING = tiền mặt còn ở shipper, RECEIVED = chủ shop đã nhận, NOT_APPLICABLE = không qua tay shipper.
+        remittanceStatus: payment.remittanceStatus,
       });
     }
 
