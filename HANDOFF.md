@@ -1577,3 +1577,24 @@ Nhánh `feat/hungld-security-hardening` ở BE và FE (base `dev`). Báo cáo au
 - Đã chạy: `tsc` BE/FE sạch, `node scripts/check-permissions.js` OK, eslint chỉ còn lỗi cũ. **Chưa chạy** unit/e2e (đã sửa `smoke.e2e-spec.ts` và `ai-agent.service.spec.ts` theo quyền mới). Đã áp migration lên DB local `ikiot_db` (Quản lý và Kế toán nhận đủ 9 quyền, `reports:read` đã xoá khỏi danh mục). Chưa thử trên trình duyệt.
 - Chưa làm: breadcrumb "Báo cáo" của các trang con vẫn trỏ `/reports`, người chỉ có một báo cáo con bấm vào sẽ gặp trang không có quyền. `reports:export` vẫn chưa route nào kiểm.
 
+
+## 2026-12-17 - Serial trên chi tiết đơn, màn Hoá đơn và bản in hoá đơn
+
+- Không thêm bảng/cột. Serial dựng lại từ `stock_unit_events` (PACK / UNPACK / SHIP / RETURN / SALE_REVERSAL đều ghi `order_item_id`, kể cả sau khi chiếc rời đơn). Hàm thuần ở `stock-units/line-serials.ts`.
+- `GET /orders/:id`: mỗi dòng có `serials: [{ serialCode, serialSource, status }]`, status theo sự kiện cuối của chiếc trên dòng: PACKED / SOLD / RETURNED (chiếc huỷ đóng gói bị bỏ). Đây là tình trạng hiện tại.
+- `GET /invoices`, `GET /invoices/:id`: mỗi dòng hoá đơn có `serials: [{ serialCode, serialSource, sku, productName }]`, **chốt theo lúc phát hành**: hoá đơn bán = chiếc đã bán trừ chiếc trả trước phát hành; mỗi hoá đơn điều chỉnh lấy lần lượt chiếc trả về theo số lượng của nó (`allocateInvoiceSerials`). Chia theo số lượng, không so `issuedAt` (đồng hồ app) với `created_at` sự kiện (đồng hồ Postgres). Combo: serial ở các dòng món con, nhân theo số món mỗi bộ, kèm SKU món.
+- Giới hạn: serial hãng sửa sau khi trả về thì hoá đơn cũ hiện mã mới; chiếc sinh thêm khi trả nhiều hơn số đã bán không có `order_item_id` nên không hiện; combo lồng combo chỉ đọc một tầng con.
+- FE: serial dưới tên hàng ở chi tiết đơn (badge theo trạng thái), màn Hoá đơn và bản in (`invoice-serials.ts` gom theo SKU cho combo).
+- Đã chạy: `tsc` BE/FE sạch, eslint chỉ còn lỗi cũ. **Chưa chạy** unit (`line-serials.spec.ts` mới viết). Chưa thử trên trình duyệt.
+
+## 2026-12-17 - Trang xem hoá đơn công khai và email hoá đơn điện tử
+
+Không đổi database.
+
+- **Link xem hoá đơn**: `<FRONTEND_URL>/invoice/<invoiceId>.<chữ ký>` (`invoices/invoice-link.ts`). Chữ ký = HMAC-SHA256 của `invoice-view:<id>` bằng `accessTokenSecret()`, cắt 22 ký tự, so bằng `timingSafeEqual`; không cần cột mới. Không có `FRONTEND_URL` thì `invoiceViewUrl` trả `null` và không gửi mail. Đổi khoá token thì mọi link đã gửi hỏng.
+- **`GET /public/invoices/:token`** (`@Public`, giới hạn 20 lần/phút/IP): chỉ hoá đơn `ISSUED`; token sai và hoá đơn không có cùng trả 404 `INVOICE_NOT_FOUND`. Trả shop (tên, logo, địa chỉ, SĐT), số, ngày, tổng, tên và địa chỉ người mua, mã đơn, chi nhánh, các dòng kèm serial. Không có SĐT khách, người bán, ghi chú đơn.
+- **`GET /invoices`, `/invoices/:id`** thêm `viewUrl` (null khi chưa phát hành hoặc thiếu `FRONTEND_URL`).
+- **Email**: `InvoiceService.issueForOrder` gọi `InvoiceMailService.schedule(id)` (tham số `@Optional()` nên e2e dựng bằng tay không đổi). Hàm chạy trong transaction của route đơn nên chỉ hẹn giờ: mỗi lần (1,5 / 4 / 10 / 30 giây) đọc lại hoá đơn bằng kết nối riêng, chỉ gửi khi đã `ISSUED`, hết 4 lần thì bỏ. Chỉ hoá đơn `SALE`, và chỉ khi khách có `email`; `EmailService.sendInvoiceEmail` tự nuốt lỗi. Bỏ trống email thì không gửi.
+- **FE**: trang `/invoice/[token]` (ngoài `(protected)`, axios riêng không gắn token đăng nhập, nút In/Lưu PDF, có serial). Form tạo đơn có ô "Email (không bắt buộc)" cho khách mới. `CustomerPicker` bỏ nút thêm khách; thay bằng nút sửa (`EditCustomerDialog`: tên, SĐT, email, địa chỉ, giới tính) và cảnh báo vàng khi khách chưa có email (khách vãng lai `KH_VANGLAI` không sửa, không cảnh báo).
+- **Giới hạn**: hẹn giờ nằm trong bộ nhớ và không có cột "đã gửi" (không đổi DB): tiến trình khởi động lại trong vài chục giây sau khi phát hành thì mail của hoá đơn đó mất, chưa có nút gửi lại; chạy nhiều instance thì mỗi hoá đơn vẫn chỉ phát hành một lần nên chỉ một instance hẹn. Email chỉ tới khách khi `MAIL_*` đã cấu hình.
+- **Chưa kiểm chứng**: chưa chạy `invoice-link.spec.ts`, chưa gửi thử mail thật, chưa mở trang `/invoice/...` hay dialog sửa khách trên trình duyệt. Hoá đơn bán tại quầy cũng được gửi mail nếu khách có email (khách vãng lai không có). `tsc` BE và FE sạch.
