@@ -10,14 +10,14 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import type { AuthUser } from '../../common/types/auth-user.type';
 
-/** Báo cáo Nhập - Xuất - Tồn và Tồn tại ngày, cần `reports:read`. */
+/** Báo cáo Nhập - Xuất - Tồn và Tồn tại ngày, cần `reports:inventory_movement`. */
 @ApiTags('stats')
 @ApiBearerAuth('bearer')
 @Controller('stats')
 export class InventoryMovementController {
   constructor(private readonly service: InventoryMovementService) {}
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'inventory_movement')
   @Get('inventory-movement')
   report(
     @CurrentUser() user: AuthUser,
@@ -26,7 +26,7 @@ export class InventoryMovementController {
     return this.service.getReport(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'inventory_movement')
   @Get('export/inventory-movement')
   @ApiProduces(XLSX_MIME)
   async exportReport(

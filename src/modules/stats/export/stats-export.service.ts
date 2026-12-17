@@ -1,5 +1,7 @@
 import { isTransferCategory } from '../../../common/constants/cash-flow-category';
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
+import { can } from '../../../common/utils/permission';
+import { ErrorCode } from '../../../common/errors/error-codes';
 import * as ExcelJS from 'exceljs';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { AuthUser } from '../../../common/types/auth-user.type';
@@ -547,6 +549,14 @@ export class StatsExportService {
     user: AuthUser,
     query: ReportExportQueryDto,
   ): Promise<ExportedFile> {
+    // Route nhận `summary` hoặc `staff`; sheet nhân viên thuộc màn Nhân viên, mọi sheet khác thuộc Tổng hợp.
+    const action = query.section === 'staff' ? 'staff' : 'summary';
+    if (!can(user, 'reports', action)) {
+      throw new ForbiddenException({
+        code: ErrorCode.PERMISSION_DENIED,
+        message: `Missing permission reports:${action}`,
+      });
+    }
     const place = query.branchId ?? query.warehouseId;
     const period = businessDatesOf(query.range());
     const placeName = await this.placeLabel(user, place);

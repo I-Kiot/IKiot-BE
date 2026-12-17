@@ -1567,3 +1567,13 @@ Nhánh `feat/hungld-security-hardening` ở BE và FE (base `dev`). Báo cáo au
 - Form tạo đơn (`create-order-form.tsx`): ô "Nhân viên bán hàng" đọc `GET /orders/sellers` (chỉ cần `orders:create`), không còn dùng danh sách `/users` chung với ô người phụ trách. Nhân viên không có `users:read` giờ chọn được người bán. Ô người phụ trách vẫn đọc `/users`. Tên hiển thị dùng chung `sellerLabel` (`lib/api/order.ts`) với quầy; người đang đăng nhập có hậu tố "(tôi)".
 - Quầy: thêm nút "Quét serial" (camera) cạnh ô tìm hàng. Nút mở `SerialCameraDialog` và quét liên tục tới khi bấm Xong. Mỗi QR nhãn chiếc thêm một chiếc vào giỏ, kèm serial. Ô tìm hàng (máy quét/Enter) và camera đi chung `addSerialToCart`. `SerialCameraDialog.max` giờ không bắt buộc: không truyền thì không tự đóng.
 - Đã chạy: FE `tsc` sạch, eslint chỉ còn lỗi cũ. Chưa thử trên trình duyệt, chưa thử camera thật (camera chỉ mở trên https hoặc localhost).
+
+## 2026-12-17 - Tách quyền báo cáo theo từng màn
+
+- `reports:read` (mở mọi báo cáo) bị bỏ, thay bằng 9 quyền: `reports:dashboard` (Tổng quan), `statistics` (Thống kê), `summary` (Báo cáo › Tổng hợp, gồm báo cáo tài chính và xuất Excel), `staff`, `sales_journal`, `cashflow`, `unreconciled`, `inventory_movement`, `debts`. Lý do: chủ shop không chỉnh được vai trò nào xem báo cáo nào.
+- BE: mỗi route `/stats/*` nhận quyền của mọi màn gọi nó (vd. `/stats/overview` nhận `dashboard`, `statistics`, `summary`). `GET /stats/export/report` kiểm thêm theo `section`: `staff` cần `reports:staff`, sheet khác cần `reports:summary`. Tool AI báo cáo đổi sang quyền của màn tương ứng.
+- Migration `20261217100000_split_report_permissions`: thêm 9 dòng danh mục, vai trò nào đang có `reports:read` được cấp đủ 9 quyền mới (không ai mất quyền xem), rồi xoá `reports:read` khỏi vai trò và danh mục. Seed cập nhật theo.
+- FE: menu và guard theo quyền riêng từng màn (`nav-leaf-permissions.ts`); màn Vai trò có nhóm mới "Báo cáo" (khối "Tổng quan & Thống kê" và khối "Xem báo cáo" với từng báo cáo), bỏ ô "Xem Tổng quan và Sổ thu chi" ở nhóm Thu ngân. `cash_flows:read` đi kèm ô Sổ thu chi. Biểu đồ số bán ra ở chi tiết hàng hóa cần `reports:statistics`; chấm đỏ Đối soát trên menu cần `reports:unreconciled`.
+- Đã chạy: `tsc` BE/FE sạch, `node scripts/check-permissions.js` OK, eslint chỉ còn lỗi cũ. **Chưa chạy** unit/e2e (đã sửa `smoke.e2e-spec.ts` và `ai-agent.service.spec.ts` theo quyền mới). Đã áp migration lên DB local `ikiot_db` (Quản lý và Kế toán nhận đủ 9 quyền, `reports:read` đã xoá khỏi danh mục). Chưa thử trên trình duyệt.
+- Chưa làm: breadcrumb "Báo cáo" của các trang con vẫn trỏ `/reports`, người chỉ có một báo cáo con bấm vào sẽ gặp trang không có quyền. `reports:export` vẫn chưa route nào kiểm.
+

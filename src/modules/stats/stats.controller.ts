@@ -32,7 +32,10 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import type { AuthUser } from '../../common/types/auth-user.type';
 
-/** Dashboard shop, cần `reports:read`. */
+/**
+ * Số liệu báo cáo của shop. Mỗi route nhận quyền của mọi màn gọi nó (`reports:dashboard`, `statistics`,
+ * `summary`...), vì một số liệu như doanh thu theo kỳ hiện ở cả Tổng quan, Thống kê và Tổng hợp.
+ */
 @ApiTags('stats')
 @ApiBearerAuth('bearer')
 @Controller('stats')
@@ -43,13 +46,13 @@ export class StatsController {
     private readonly exporter: StatsExportService,
   ) {}
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard', 'statistics', 'summary')
   @Get('overview')
   overview(@CurrentUser() user: AuthUser, @Query() query: StatsQueryDto) {
     return this.service.getOverview(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard', 'statistics', 'summary')
   @Get('revenue')
   revenue(
     @CurrentUser() user: AuthUser,
@@ -58,7 +61,7 @@ export class StatsController {
     return this.service.getRevenueSeries(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'statistics', 'summary')
   @Get('revenue-by-payment-method')
   revenueByPaymentMethod(
     @CurrentUser() user: AuthUser,
@@ -67,7 +70,7 @@ export class StatsController {
     return this.service.getRevenueByPaymentMethod(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'staff')
   @Get('revenue-by-staff')
   revenueByStaff(
     @CurrentUser() user: AuthUser,
@@ -77,7 +80,7 @@ export class StatsController {
   }
 
   /** Các đơn / khoản thu tạo nên doanh thu của một nhân viên trong kỳ, phân trang. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'staff')
   @Get('revenue-by-staff/entries')
   revenueByStaffEntries(
     @CurrentUser() user: AuthUser,
@@ -87,7 +90,7 @@ export class StatsController {
   }
 
   /** Khai báo trước `cashflow` để route literal dài hơn khớp trước. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'cashflow')
   @Get('cashflow/transactions')
   cashflowTransactions(
     @CurrentUser() user: AuthUser,
@@ -96,13 +99,13 @@ export class StatsController {
     return this.service.getCashflowList(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'cashflow', 'summary')
   @Get('cashflow')
   cashflow(@CurrentUser() user: AuthUser, @Query() query: CashflowQueryDto) {
     return this.service.getCashflow(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard', 'statistics', 'summary')
   @Get('top-products')
   topProducts(
     @CurrentUser() user: AuthUser,
@@ -112,7 +115,7 @@ export class StatsController {
   }
 
   /** Lượng bán ra của một phiên bản theo ngày / tháng, cho biểu đồ ở màn chi tiết phiên bản. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'statistics')
   @Get('product-items/:id/sales')
   productItemSales(
     @CurrentUser() user: AuthUser,
@@ -122,7 +125,7 @@ export class StatsController {
     return this.reports.getProductItemSales(user, id, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'summary')
   @Get('inventory')
   inventory(
     @CurrentUser() user: AuthUser,
@@ -132,7 +135,7 @@ export class StatsController {
   }
 
   /** Hôm nay / tuần / tháng / quý / năm, mỗi mốc so với cùng khoảng đã trôi qua của kỳ trước. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'statistics')
   @Get('revenue-comparison')
   revenueComparison(
     @CurrentUser() user: AuthUser,
@@ -141,13 +144,13 @@ export class StatsController {
     return this.service.getRevenueComparison(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard', 'summary')
   @Get('orders-by-status')
   ordersByStatus(@CurrentUser() user: AuthUser, @Query() query: StatsQueryDto) {
     return this.service.getOrdersByStatus(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'statistics', 'summary')
   @Get('revenue-by-branch')
   revenueByBranch(
     @CurrentUser() user: AuthUser,
@@ -157,13 +160,13 @@ export class StatsController {
   }
 
   /** Thứ trong tuần x giờ trong ngày địa phương của shop - lúc quầy đông khách. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'statistics')
   @Get('sales-heatmap')
   salesHeatmap(@CurrentUser() user: AuthUser, @Query() query: StatsQueryDto) {
     return this.service.getSalesHeatmap(user, query);
   }
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'summary')
   @Get('top-customers')
   topCustomers(
     @CurrentUser() user: AuthUser,
@@ -173,7 +176,7 @@ export class StatsController {
   }
 
   /** Hàng bán chậm: còn trên kệ nhưng bán ít nhất trong kỳ. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard')
   @Get('slow-products')
   slowProducts(
     @CurrentUser() user: AuthUser,
@@ -183,7 +186,7 @@ export class StatsController {
   }
 
   /** Hết hàng, sắp hết, dưới mức tối thiểu, lâu không bán - mức tồn lúc gọi, không theo kỳ. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard')
   @Get('stock-alerts')
   stockAlerts(
     @CurrentUser() user: AuthUser,
@@ -193,7 +196,7 @@ export class StatsController {
   }
 
   /** Đơn đang chạy theo từng bước hành trình, đếm tại thời điểm gọi. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'dashboard')
   @Get('order-pipeline')
   orderPipeline(
     @CurrentUser() user: AuthUser,
@@ -203,7 +206,7 @@ export class StatsController {
   }
 
   /** Bút toán doanh thu kèm dòng, phân trang. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'sales_journal')
   @Get('sales-journal')
   salesJournal(
     @CurrentUser() user: AuthUser,
@@ -213,7 +216,7 @@ export class StatsController {
   }
 
   /** Tiền chưa khớp tại lúc gọi. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'unreconciled')
   @Get('unreconciled')
   unreconciled(
     @CurrentUser() user: AuthUser,
@@ -223,7 +226,7 @@ export class StatsController {
   }
 
   /** File Excel của trang Báo cáo chi tiết: mỗi nhóm số liệu một sheet, cùng kỳ và địa điểm đang xem. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'summary', 'staff')
   @Get('export/report')
   @ApiProduces(XLSX_MIME)
   async exportReport(
@@ -234,7 +237,7 @@ export class StatsController {
   }
 
   /** Sổ doanh thu cả kỳ dạng bảng như trên trang: sheet bút toán và sheet dòng hàng. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'sales_journal')
   @Get('export/sales-journal')
   @ApiProduces(XLSX_MIME)
   async exportSalesJournal(
@@ -245,7 +248,7 @@ export class StatsController {
   }
 
   /** Sổ thu chi theo đúng bộ lọc trên trang (cùng quyền với `GET /stats/cashflow/transactions`). */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'cashflow')
   @Get('export/cashflow')
   @ApiProduces(XLSX_MIME)
   async exportCashflow(
@@ -256,7 +259,7 @@ export class StatsController {
   }
 
   /** Báo cáo đối soát tiền tại thời điểm gọi. */
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'unreconciled')
   @Get('export/unreconciled')
   @ApiProduces(XLSX_MIME)
   async exportUnreconciled(
