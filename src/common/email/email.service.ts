@@ -15,6 +15,22 @@ interface AnnouncementData {
   category: string;
 }
 
+interface InvoiceEmailData {
+  shopName: string;
+  customerName: string;
+  invoiceNumber: string;
+  total: number;
+  issuedAt: Date;
+  viewUrl: string;
+}
+
+const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
 // Port từ emailService.js của iKiotMS-BE; cả hai hàm gửi giữ nguyên HTML gốc và tự nuốt lỗi của mình.
 @Injectable()
 export class EmailService {
@@ -167,6 +183,56 @@ export class EmailService {
         `Failed to send announcement email to ${to}`,
         error instanceof Error ? error.stack : error,
       );
+    }
+  }
+
+  /** Gửi hoá đơn điện tử cho khách: email kèm link xem. Tự nuốt lỗi như các hàm gửi khác, không ném lên. */
+  async sendInvoiceEmail(to: string, data: InvoiceEmailData): Promise<boolean> {
+    if (!this.isConfigured()) {
+      this.logger.warn('MAIL_HOST/MAIL_USER not configured, skipping email');
+      return false;
+    }
+    const total = `${new Intl.NumberFormat('vi-VN').format(data.total)} ₫`;
+    const issued = data.issuedAt.toLocaleDateString('vi-VN', {
+      timeZone: VIETNAM_TIMEZONE,
+    });
+    const shop = escapeHtml(data.shopName);
+    try {
+      await this.getTransporter().sendMail({
+        from: `"${data.shopName.replace(/["\r\n]/g, '')}" <${process.env.MAIL_FROM || process.env.MAIL_USER}>`,
+        to,
+        subject: `[${data.shopName}] Hoá đơn điện tử ${data.invoiceNumber}`,
+        text: [
+          `Xin chào ${data.customerName},`,
+          `${data.shopName} gửi bạn hoá đơn ${data.invoiceNumber} ngày ${issued}, tổng ${total}.`,
+          `Xem và in hoá đơn tại: ${data.viewUrl}`,
+          'Cảm ơn bạn đã mua hàng.',
+        ].join('\n'),
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px;">
+            <h2 style="color: #0f172a; margin-top: 0;">Hoá đơn ${escapeHtml(data.invoiceNumber)}</h2>
+            <p>Xin chào <strong>${escapeHtml(data.customerName)}</strong>,</p>
+            <p>${shop} gửi bạn hoá đơn điện tử cho đơn hàng của bạn.</p>
+            <table style="width:100%; font-size:14px; color:#334155; margin: 16px 0;">
+              <tr><td>Ngày lập</td><td style="text-align:right;">${issued}</td></tr>
+              <tr><td>Tổng tiền</td><td style="text-align:right;"><strong>${total}</strong></td></tr>
+            </table>
+            <p style="text-align:center; margin: 24px 0;">
+              <a href="${escapeHtml(data.viewUrl)}" style="background:#171717; color:#fff; text-decoration:none; padding:12px 24px; border-radius:6px; display:inline-block;">Xem hoá đơn</a>
+            </p>
+            <p style="color:#64748b; font-size:13px;">Nếu nút không mở được, sao chép địa chỉ này vào trình duyệt:<br/>${escapeHtml(data.viewUrl)}</p>
+            <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
+            <p style="color:#94a3b8; font-size:12px;">Cảm ơn bạn đã mua hàng tại ${shop}.</p>
+          </div>
+        `,
+      });
+      return true;
+    } catch (error) {
+      this.logger.error(
+        `Failed to send invoice email to ${to}`,
+        error instanceof Error ? error.stack : error,
+      );
+      return false;
     }
   }
 }

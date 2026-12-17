@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -7,6 +7,7 @@ import {
   InvoiceType,
 } from '../../common/constants/invoice-status';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { InvoiceMailService } from './invoice-mail.service';
 import { nextInvoiceNumber, saleLines, saleTotal } from './invoice-math';
 import { sliceValue, toDong } from '../../common/utils/money';
 
@@ -45,7 +46,11 @@ const ORDER_FOR_INVOICE = {
 /** Hoá đơn theo vòng đời đơn: PENDING → ISSUED khi hoàn tất, trả hàng thì ADJUSTMENT âm. */
 @Injectable()
 export class InvoiceService {
-  constructor(private readonly prisma: PrismaService) {}
+  // `mail` là tuỳ chọn: các e2e dựng service bằng tay (`new InvoiceService(prisma)`) không có thư.
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mail?: InvoiceMailService,
+  ) {}
 
   async ensurePending(tx: Tx, orderId: string) {
     const live = await this.liveSale(tx, orderId);
@@ -138,11 +143,12 @@ export class InvoiceService {
       await tx.invoiceLine.createMany({
         data: lineRows.map((row) => ({ ...row, invoiceId: existing.id })),
       });
+      this.mail?.schedule(existing.id);
       return tx.invoice.findUniqueOrThrow({ where: { id: existing.id } });
     }
 
     // Đơn chưa có hoá đơn PENDING (tạo trước khi có hoá đơn): xuất thẳng.
-    return tx.invoice.create({
+    const created = await tx.invoice.create({
       data: {
         tenantId: order.tenantId,
         orderId: order.id,
@@ -159,6 +165,8 @@ export class InvoiceService {
         lines: { create: lineRows },
       },
     });
+    this.mail?.schedule(created.id);
+    return created;
   }
 
   /** Huỷ hoá đơn chưa phát hành khi đơn bị huỷ. */
