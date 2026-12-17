@@ -21,6 +21,19 @@ export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 export const IMPORT_SHEET = 'Hàng hóa';
 export const GUIDE_SHEET = 'Hướng dẫn';
 export const LISTS_SHEET = 'Danh sách';
+/** Trang tuỳ chọn: serial của hãng cho tồn đầu kỳ, mỗi dòng một chiếc. */
+export const SERIAL_SHEET = 'Serial';
+
+export const SERIAL_SHEET_HEADERS = {
+  sku: 'SKU',
+  location: 'Kho',
+  serial: 'Serial',
+} as const;
+
+export type SerialSheetKey = keyof typeof SERIAL_SHEET_HEADERS;
+
+/** Giới hạn số dòng của trang Serial - mỗi dòng một chiếc nên lớn hơn trang Hàng hóa. */
+export const MAX_SERIAL_ROWS = 20000;
 
 /** Danh sách giá trị mà một cột lấy từ trang "Danh sách" (dropdown trong Excel). */
 export type ImportList =
@@ -41,6 +54,7 @@ export type ImportColumnKey =
   | 'costPrice'
   | 'vat'
   | 'warrantyPeriod'
+  | 'trackSerial'
   | 'suppliers'
   | `attrName${number}`
   | `attrUnit${number}`
@@ -269,6 +283,17 @@ export const IMPORT_COLUMNS: ImportColumn[] = [
     format: 'Chữ',
     example: '24 tháng',
     note: '',
+  },
+  {
+    key: 'trackSerial',
+    header: 'Theo dõi serial',
+    required: false,
+    level: 'item',
+    width: 14,
+    format: `${YES} / ${NO}`,
+    example: YES,
+    note: `"${YES}" để quản lý từng chiếc hàng theo serial (bảo hành, truy xuất). Bỏ trống = ${NO}. Chỉ áp dụng cho hàng hóa, không áp dụng cho dịch vụ. Tồn kho đầu kỳ của mặt hàng này tự sinh mã <SKU>-U<số>; muốn dùng serial của hãng thì điền ở trang "${SERIAL_SHEET}". Mã tự sinh không sửa được về sau.`,
+    list: 'yesNo',
   },
   {
     key: 'suppliers',
