@@ -28,6 +28,10 @@ import {
 } from './order-read';
 import { toOrderDetail, toOrderListItem } from './order-read.mapper';
 import {
+  currentLineSerials,
+  loadLineUnitEvents,
+} from '../stock-units/line-serials';
+import {
   linkedProductionByOrderItem,
   NO_LINE_PRODUCTION,
   type OrderLineProduction,
@@ -163,12 +167,20 @@ export class OrderReadService {
       select: { entryType: true },
     });
     const production = await this.lineProduction(tenantId, [row], stockChecks);
+    const serials = currentLineSerials(
+      await loadLineUnitEvents(
+        this.prisma,
+        tenantId,
+        row.items.map((item) => item.id),
+      ),
+    );
     return toOrderDetail(
       row,
       stockChecks,
       payments,
       journal.map((e) => e.entryType),
       production,
+      serials,
     );
   }
 
