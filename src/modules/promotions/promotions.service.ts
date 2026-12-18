@@ -787,17 +787,17 @@ export class PromotionService {
     user: AuthUser,
     requestedBranchId?: string,
   ): Prisma.PromotionWhereInput {
-    if (this.seesEveryBranch(user)) {
-      return requestedBranchId
-        ? { branches: { some: { branchId: requestedBranchId } } }
-        : {};
-    }
+    if (this.seesEveryBranch(user) && !requestedBranchId) return {};
+    // Một địa điểm cụ thể (chủ chọn trên sidebar, hoặc nhân viên tại điểm đó) thấy mã gắn riêng cho nó
+    // và cả mã toàn hệ thống (không gắn chi nhánh nào). Trước đây chủ chỉ thấy loại đầu nên mã toàn hệ
+    // thống biến mất khi đổi từ "Tổng" sang một chi nhánh.
+    const branchId = this.seesEveryBranch(user)
+      ? requestedBranchId
+      : user.branchId;
     return {
       OR: [
         { branches: { none: {} } },
-        ...(user.branchId
-          ? [{ branches: { some: { branchId: user.branchId } } }]
-          : []),
+        ...(branchId ? [{ branches: { some: { branchId } } }] : []),
       ],
     };
   }
