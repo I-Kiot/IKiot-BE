@@ -13,7 +13,7 @@ import { sliceValue, toDong } from '../../common/utils/money';
 
 type Tx = Prisma.TransactionClient;
 
-const ORDER_FOR_INVOICE = {
+export const ORDER_FOR_INVOICE = {
   id: true,
   tenantId: true,
   subtotal: true,
@@ -42,6 +42,53 @@ const ORDER_FOR_INVOICE = {
     },
   },
 } as const satisfies Prisma.OrderSelect;
+
+export type SaleLinesOrder = Prisma.OrderGetPayload<{
+  select: typeof ORDER_FOR_INVOICE;
+}>;
+
+/** Dòng và tổng của hoá đơn bán, tính từ đơn như lúc này. Dùng cho cả phát hành lẫn xem trước hoá đơn chờ xuất. */
+export function buildSaleLines(order: SaleLinesOrder) {
+  const lines = order.items.map((item) => ({
+    ...item,
+    unitPrice: Number(item.unitPrice),
+    lineTotal: Number(item.lineTotal),
+  }));
+  const kept = saleLines(order, lines);
+  const shippingFee = Math.max(0, toDong(order.shippingFee));
+  const total = saleTotal(kept, shippingFee);
+  const lineRows: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[] =
+    kept.map(({ line, quantity, amount, discount }, position) => ({
+      orderItemId: line.id,
+      description: [
+        line.productName ?? line.sku ?? 'Sản phẩm',
+        line.variantLabel,
+      ]
+        .filter(Boolean)
+        .join(' - '),
+      quantity,
+      unitPrice: line.unitPrice,
+      vatRate: line.vatRate ?? 0,
+      amount,
+      discountAmount: discount,
+      position,
+    }));
+  // Phí vận chuyển thu của khách là một dòng của hoá đơn (không gắn dòng đơn), để Σ dòng = tổng hoá đơn.
+  if (shippingFee > 0) {
+    lineRows.push({
+      orderItemId: null,
+      description: 'Phí vận chuyển',
+      quantity: 1,
+      unitPrice: shippingFee,
+      vatRate: 0,
+      amount: shippingFee,
+      discountAmount: 0,
+      position: lineRows.length,
+    });
+  }
+
+  return { kept, shippingFee, total, lineRows };
+}
 
 /** Hoá đơn theo vòng đời đơn: PENDING → ISSUED khi hoàn tất, trả hàng thì ADJUSTMENT âm. */
 @Injectable()
@@ -78,50 +125,13 @@ export class InvoiceService {
     const existing = await this.liveSale(tx, orderId);
     if (existing?.status === InvoiceStatus.ISSUED) return existing;
 
-    const lines = order.items.map((item) => ({
-      ...item,
-      unitPrice: Number(item.unitPrice),
-      lineTotal: Number(item.lineTotal),
-    }));
-    const kept = saleLines(order, lines);
-    const shippingFee = Math.max(0, toDong(order.shippingFee));
-    const total = saleTotal(kept, shippingFee);
+    const { total, lineRows } = buildSaleLines(order);
     const number = await this.allocateNumber(
       tx,
       order.tenantId,
       InvoiceType.SALE,
     );
     const now = new Date();
-    const lineRows: Prisma.InvoiceLineUncheckedCreateWithoutInvoiceInput[] =
-      kept.map(({ line, quantity, amount, discount }, position) => ({
-        orderItemId: line.id,
-        description: [
-          line.productName ?? line.sku ?? 'Sản phẩm',
-          line.variantLabel,
-        ]
-          .filter(Boolean)
-          .join(' - '),
-        quantity,
-        unitPrice: line.unitPrice,
-        vatRate: line.vatRate ?? 0,
-        amount,
-        discountAmount: discount,
-        position,
-      }));
-    // Phí vận chuyển thu của khách là một dòng của hoá đơn (không gắn dòng đơn), để Σ dòng = tổng hoá đơn.
-    if (shippingFee > 0) {
-      lineRows.push({
-        orderItemId: null,
-        description: 'Phí vận chuyển',
-        quantity: 1,
-        unitPrice: shippingFee,
-        vatRate: 0,
-        amount: shippingFee,
-        discountAmount: 0,
-        position: lineRows.length,
-      });
-    }
-
     if (existing) {
       // Khoá bằng điều kiện status PENDING: hai route cùng hoàn thành một đơn không thể cùng đánh số.
       const claimed = await tx.invoice.updateMany({

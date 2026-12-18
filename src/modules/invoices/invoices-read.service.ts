@@ -17,6 +17,7 @@ import { narrowToScope } from '../../common/utils/scope-filter';
 import { phoneSearchTerms } from '../../common/utils/phone-search';
 import { can } from '../../common/utils/permission';
 import type { AuthUser } from '../../common/types/auth-user.type';
+import { ORDER_FOR_INVOICE, buildSaleLines } from './invoices.service';
 import { toUserRef } from '../orders/order-read.mapper';
 import { USER_REF_SELECT } from '../orders/order-read';
 import { invoiceViewUrl, readInvoiceViewToken } from './invoice-link';
@@ -36,7 +37,32 @@ import {
 export interface InvoiceLineSerial extends InvoiceSerial {
   sku: string | null;
   productName: string | null;
+  /** True khi serial thuộc một món bên trong combo (không phải chính dòng hoá đơn). */
+  component: boolean;
+  /** Id dòng đơn của món con (chỉ khi `component`), để gom serial về đúng món. */
+  componentId: string | null;
 }
+
+/** Một món bên trong combo của dòng hoá đơn, kèm serial đã chốt của riêng nó. */
+export interface InvoiceLineComponent {
+  id: string;
+  sku: string | null;
+  productName: string | null;
+  /** Số lượng của món theo dòng hoá đơn này (số món mỗi bộ × số bộ trên dòng). */
+  quantity: number;
+  serials: InvoiceLineSerial[];
+}
+
+/** orderItemId của dòng cấp cao nhất (combo) → các món con, thứ tự ổn định. */
+type ComponentMap = Map<
+  string,
+  {
+    id: string;
+    sku: string | null;
+    productName: string | null;
+    perSet: number;
+  }[]
+>;
 
 /** invoiceId → orderItemId (dòng hoá đơn) → serial. */
 type InvoiceSerialMap = Map<string, Map<string, InvoiceLineSerial[]>>;
@@ -139,9 +165,15 @@ export class InvoiceReadService {
       }),
       this.prisma.invoice.count({ where }),
     ]);
-    const serials = await this.serialsFor(tenantId, rows);
+    await this.fillPendingLines(rows);
+    const [serials, components] = await Promise.all([
+      this.serialsFor(tenantId, rows),
+      this.componentsFor(tenantId, rows),
+    ]);
     return paginate(
-      rows.map((row) => toInvoiceResponse(row, serials.get(row.id))),
+      rows.map((row) =>
+        toInvoiceResponse(row, serials.get(row.id), components),
+      ),
       total,
       query.page,
       query.limit,
@@ -164,8 +196,48 @@ export class InvoiceReadService {
         message: 'Invoice not found',
       });
     }
-    const serials = await this.serialsFor(tenantId, [row]);
-    return toInvoiceResponse(row, serials.get(row.id));
+    await this.fillPendingLines([row]);
+    const [serials, components] = await Promise.all([
+      this.serialsFor(tenantId, [row]),
+      this.componentsFor(tenantId, [row]),
+    ]);
+    return toInvoiceResponse(row, serials.get(row.id), components);
+  }
+
+  /**
+   * Hoá đơn chờ xuất chưa có dòng nào trong DB (dòng chỉ được chốt lúc phát hành, xem `issueForOrder`).
+   * Để màn danh sách vẫn cho biết đơn gồm gì, dựng dòng xem trước từ đơn như lúc này, bằng đúng hàm
+   * phát hành dùng. Không ghi gì xuống DB; khi phát hành, dòng thật thay thế phần xem trước.
+   */
+  private async fillPendingLines(rows: InvoiceRow[]): Promise<void> {
+    const pending = rows.filter(
+      (row) =>
+        row.type === InvoiceType.SALE &&
+        row.status === InvoiceStatus.PENDING &&
+        row.lines.length === 0,
+    );
+    if (pending.length === 0) return;
+    const orders = await this.prisma.order.findMany({
+      where: { id: { in: pending.map((row) => row.orderId) } },
+      select: ORDER_FOR_INVOICE,
+    });
+    const byId = new Map(orders.map((order) => [order.id, order]));
+    for (const row of pending) {
+      const order = byId.get(row.orderId);
+      if (!order) continue;
+      row.lines = buildSaleLines(order).lineRows.map((line, index) => ({
+        id: `preview-${row.id}-${index}`,
+        invoiceId: row.id,
+        orderItemId: line.orderItemId ?? null,
+        description: line.description,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice as never,
+        vatRate: line.vatRate as never,
+        amount: line.amount,
+        discountAmount: line.discountAmount ?? 0,
+        position: line.position ?? index,
+      })) as unknown as InvoiceRow['lines'];
+    }
   }
 
   /**
@@ -187,7 +259,7 @@ export class InvoiceReadService {
         message: 'Invoice not found',
       });
     }
-    const [shop, serials] = await Promise.all([
+    const [shop, serials, components] = await Promise.all([
       this.prisma.tenant.findUnique({
         where: { id: row.tenantId },
         select: {
@@ -198,8 +270,9 @@ export class InvoiceReadService {
         },
       }),
       this.serialsFor(row.tenantId, [row]),
+      this.componentsFor(row.tenantId, [row]),
     ]);
-    const full = toInvoiceResponse(row, serials.get(row.id));
+    const full = toInvoiceResponse(row, serials.get(row.id), components);
     return {
       shop: {
         name: shop?.name ?? '',
@@ -227,6 +300,7 @@ export class InvoiceReadService {
           amount: line.amount,
           discountAmount: line.discountAmount,
           serials: line.serials,
+          components: line.components,
         })),
       },
     };
@@ -237,6 +311,52 @@ export class InvoiceReadService {
    * Một hoá đơn điều chỉnh cần biết hoá đơn bán và các điều chỉnh trước nó, nên nạp mọi hoá đơn đã phát hành
    * của các đơn trong trang, không chỉ các hoá đơn đang hiện.
    */
+  /**
+   * Các món con của dòng combo, cho mọi hoá đơn (kể cả chờ xuất: món không có serial vẫn phải hiện).
+   * Dòng thường không có con nên không vào map.
+   */
+  private async componentsFor(
+    tenantId: string,
+    rows: readonly InvoiceRow[],
+  ): Promise<ComponentMap> {
+    const result: ComponentMap = new Map();
+    const topIds = [
+      ...new Set(
+        rows.flatMap((row) =>
+          row.lines.flatMap((line) =>
+            line.orderItemId ? [line.orderItemId] : [],
+          ),
+        ),
+      ),
+    ];
+    if (topIds.length === 0) return result;
+    const items = await this.prisma.orderItem.findMany({
+      where: { id: { in: topIds }, order: { tenantId } },
+      select: {
+        id: true,
+        quantity: true,
+        childItems: {
+          orderBy: { id: 'asc' },
+          select: { id: true, quantity: true, sku: true, productName: true },
+        },
+      },
+    });
+    for (const top of items) {
+      if (top.childItems.length === 0) continue;
+      result.set(
+        top.id,
+        top.childItems.map((child) => ({
+          id: child.id,
+          sku: child.sku,
+          productName: child.productName,
+          perSet:
+            top.quantity <= 0 ? 1 : Math.round(child.quantity / top.quantity),
+        })),
+      );
+    }
+    return result;
+  }
+
   private async serialsFor(
     tenantId: string,
     rows: readonly InvoiceRow[],
@@ -341,6 +461,8 @@ export class InvoiceReadService {
               ...serial,
               sku: unitLine.sku,
               productName: unitLine.productName,
+              component: unitLine !== top,
+              componentId: unitLine !== top ? unitLine.id : null,
             }));
           addSerials(result, sale.id, topId, tag(allocated.sale));
           adjustments.forEach((adj, index) =>
@@ -388,6 +510,7 @@ function addSerials(
 function toInvoiceResponse(
   row: InvoiceRow,
   serials?: Map<string, InvoiceLineSerial[]>,
+  components?: ComponentMap,
 ) {
   const { order, lines, ...invoice } = row;
   return {
@@ -425,6 +548,26 @@ function toInvoiceResponse(
       amount: num(line.amount),
       discountAmount: num(line.discountAmount),
       serials: (line.orderItemId && serials?.get(line.orderItemId)) || [],
+      components: componentsOf(line, serials, components),
     })),
   };
+}
+
+/** Món con của một dòng hoá đơn, mỗi món kèm serial của nó; dòng thường trả mảng rỗng. */
+function componentsOf(
+  line: { orderItemId: string | null; quantity: number },
+  serials?: Map<string, InvoiceLineSerial[]>,
+  components?: ComponentMap,
+): InvoiceLineComponent[] {
+  const children =
+    (line.orderItemId && components?.get(line.orderItemId)) || [];
+  const lineSerials =
+    (line.orderItemId && serials?.get(line.orderItemId)) || [];
+  return children.map((child) => ({
+    id: child.id,
+    sku: child.sku,
+    productName: child.productName,
+    quantity: line.quantity * child.perSet,
+    serials: lineSerials.filter((serial) => serial.componentId === child.id),
+  }));
 }
