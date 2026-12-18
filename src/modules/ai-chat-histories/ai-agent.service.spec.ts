@@ -150,12 +150,12 @@ describe('AiAgentService.run', () => {
     const agent = new AiAgentService(gemini);
 
     const result = await agent.run(question(), AgentRoute.INTERNAL_DATA, () =>
-      Promise.resolve({ error: 'Bạn không có quyền reports:read' }),
+      Promise.resolve({ error: 'Bạn không có quyền reports:dashboard' }),
     );
 
     expect(result.answer).toBe('Bạn không có quyền xem báo cáo doanh thu.');
     const second = gemini.seen[1].contents as Content[];
-    expect(JSON.stringify(second[2])).toContain('reports:read');
+    expect(JSON.stringify(second[2])).toContain('reports:dashboard');
   });
 
   /** Câu trả lời ở lượt cuối cho phép vẫn được giữ. */

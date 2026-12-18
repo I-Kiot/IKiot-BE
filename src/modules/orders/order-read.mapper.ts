@@ -1,4 +1,5 @@
 import { heldUndecidedOf } from './held-undecided';
+import type { LineSerial } from '../stock-units/line-serials';
 import { SalesJournalEntryType } from '../../common/constants/sales-journal';
 import { namedBranch } from '../../common/dto/location-ref.dto';
 import {
@@ -214,10 +215,13 @@ function toDetailLine(
   item: DetailLineRow,
   stockChecks: Map<string, StockCheck>,
   production: LineProductionMap,
+  serials: LineSerial[],
 ) {
   const { sourceLocation, customization, ...rest } = item;
   return {
     ...toLine(rest, stockChecks, production),
+    // Chiếc gắn với dòng (đóng gói / đã bán / đã trả về), theo lịch sử chiếc hàng.
+    serials,
     sourceLocation: sourceLocation
       ? { id: sourceLocation.id, name: sourceLocation.name }
       : null,
@@ -395,12 +399,15 @@ export function toOrderDetail(
   payments: readonly SummaryPaymentRow[],
   journalTypes: readonly string[] = [],
   production: LineProductionMap = new Map(),
+  serials: ReadonlyMap<string, LineSerial[]> = new Map(),
 ) {
   const { shipments, returns } = row;
   return {
     ...toOrderBase(row),
     paymentSummary: paymentSummaryOf(row, payments, journalTypes),
-    items: row.items.map((item) => toDetailLine(item, stockChecks, production)),
+    items: row.items.map((item) =>
+      toDetailLine(item, stockChecks, production, serials.get(item.id) ?? []),
+    ),
     shipments: shipments.map(({ driver, ...shipment }) => ({
       ...shipment,
       driver: toUserRef(driver),

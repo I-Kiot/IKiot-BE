@@ -19,7 +19,27 @@ import { can } from '../../common/utils/permission';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { toUserRef } from '../orders/order-read.mapper';
 import { USER_REF_SELECT } from '../orders/order-read';
+import { invoiceViewUrl, readInvoiceViewToken } from './invoice-link';
 import type { QueryInvoiceDto } from './dto/query-invoice.dto';
+import {
+  InvoiceStatus,
+  InvoiceType,
+} from '../../common/constants/invoice-status';
+import {
+  allocateInvoiceSerials,
+  loadLineUnitEvents,
+  type InvoiceSerial,
+  type LineUnitEvent,
+} from '../stock-units/line-serials';
+
+/** Serial của một dòng hoá đơn; combo ghi kèm SKU món bên trong. */
+export interface InvoiceLineSerial extends InvoiceSerial {
+  sku: string | null;
+  productName: string | null;
+}
+
+/** invoiceId → orderItemId (dòng hoá đơn) → serial. */
+type InvoiceSerialMap = Map<string, Map<string, InvoiceLineSerial[]>>;
 
 const INVOICE_INCLUDE = {
   lines: { orderBy: { position: 'asc' } },
@@ -119,8 +139,9 @@ export class InvoiceReadService {
       }),
       this.prisma.invoice.count({ where }),
     ]);
+    const serials = await this.serialsFor(tenantId, rows);
     return paginate(
-      rows.map(toInvoiceResponse),
+      rows.map((row) => toInvoiceResponse(row, serials.get(row.id))),
       total,
       query.page,
       query.limit,
@@ -143,7 +164,197 @@ export class InvoiceReadService {
         message: 'Invoice not found',
       });
     }
-    return toInvoiceResponse(row);
+    const serials = await this.serialsFor(tenantId, [row]);
+    return toInvoiceResponse(row, serials.get(row.id));
+  }
+
+  /**
+   * Hoá đơn cho trang xem công khai: đăng nhập không cần, chỉ có token ký (`invoiceViewToken`).
+   * Chỉ trả hoá đơn đã phát hành, và chỉ những gì in trên hoá đơn: không có SĐT khách, người bán, ghi chú đơn.
+   * Token sai và hoá đơn không tồn tại cùng trả 404 để không dò được hoá đơn nào có thật.
+   */
+  async findPublic(token: string) {
+    const id = readInvoiceViewToken(token);
+    const row = id
+      ? await this.prisma.invoice.findFirst({
+          where: { id, status: InvoiceStatus.ISSUED },
+          include: INVOICE_INCLUDE,
+        })
+      : null;
+    if (!row) {
+      throw new NotFoundException({
+        code: ErrorCode.INVOICE_NOT_FOUND,
+        message: 'Invoice not found',
+      });
+    }
+    const [shop, serials] = await Promise.all([
+      this.prisma.tenant.findUnique({
+        where: { id: row.tenantId },
+        select: {
+          name: true,
+          logoUrl: true,
+          mainAddress: true,
+          phoneNumber: true,
+        },
+      }),
+      this.serialsFor(row.tenantId, [row]),
+    ]);
+    const full = toInvoiceResponse(row, serials.get(row.id));
+    return {
+      shop: {
+        name: shop?.name ?? '',
+        logoUrl: shop?.logoUrl ?? null,
+        address: shop?.mainAddress ?? null,
+        phone: shop?.phoneNumber ?? null,
+      },
+      invoice: {
+        invoiceNumber: full.invoiceNumber,
+        type: full.type,
+        reason: full.reason,
+        issuedAt: full.issuedAt,
+        subtotal: full.subtotal,
+        vatAmount: full.vatAmount,
+        total: full.total,
+        buyerName: full.buyerName,
+        buyerAddress: full.buyerAddress,
+        branchName: full.branch?.name ?? null,
+        orderCode: full.order.code,
+        lines: full.lines.map((line) => ({
+          description: line.description,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          vatRate: line.vatRate,
+          amount: line.amount,
+          discountAmount: line.discountAmount,
+          serials: line.serials,
+        })),
+      },
+    };
+  }
+
+  /**
+   * Serial của các dòng hoá đơn, chốt theo lúc phát hành (xem `allocateInvoiceSerials`).
+   * Một hoá đơn điều chỉnh cần biết hoá đơn bán và các điều chỉnh trước nó, nên nạp mọi hoá đơn đã phát hành
+   * của các đơn trong trang, không chỉ các hoá đơn đang hiện.
+   */
+  private async serialsFor(
+    tenantId: string,
+    rows: readonly InvoiceRow[],
+  ): Promise<InvoiceSerialMap> {
+    const result: InvoiceSerialMap = new Map();
+    const orderIds = [
+      ...new Set(
+        rows
+          .filter(
+            (row) =>
+              row.status === InvoiceStatus.ISSUED &&
+              row.lines.some((line) => line.orderItemId),
+          )
+          .map((row) => row.orderId),
+      ),
+    ];
+    if (orderIds.length === 0) return result;
+
+    const invoices = await this.prisma.invoice.findMany({
+      where: {
+        tenantId,
+        orderId: { in: orderIds },
+        status: InvoiceStatus.ISSUED,
+      },
+      orderBy: [{ issuedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        type: true,
+        originalInvoiceId: true,
+        lines: {
+          where: { orderItemId: { not: null } },
+          select: { orderItemId: true, quantity: true },
+        },
+      },
+    });
+    const topIds = [
+      ...new Set(invoices.flatMap((i) => i.lines.map((l) => l.orderItemId!))),
+    ];
+    // Dòng hoá đơn là dòng cấp cao nhất; serial của combo nằm ở các dòng món con.
+    const items = await this.prisma.orderItem.findMany({
+      where: {
+        OR: [{ id: { in: topIds } }, { parentItemId: { in: topIds } }],
+      },
+      select: {
+        id: true,
+        parentItemId: true,
+        quantity: true,
+        sku: true,
+        productName: true,
+      },
+    });
+    const events = await loadLineUnitEvents(
+      this.prisma,
+      tenantId,
+      items.map((item) => item.id),
+    );
+    const eventsByLine = new Map<string, LineUnitEvent[]>();
+    for (const event of events) {
+      const list = eventsByLine.get(event.orderItemId) ?? [];
+      list.push(event);
+      eventsByLine.set(event.orderItemId, list);
+    }
+    const itemById = new Map(items.map((item) => [item.id, item]));
+    const childrenOf = new Map<string, typeof items>();
+    for (const item of items) {
+      if (!item.parentItemId) continue;
+      const list = childrenOf.get(item.parentItemId) ?? [];
+      list.push(item);
+      childrenOf.set(item.parentItemId, list);
+    }
+
+    for (const sale of invoices.filter((i) => i.type === InvoiceType.SALE)) {
+      const adjustments = invoices.filter(
+        (i) =>
+          i.type === InvoiceType.ADJUSTMENT && i.originalInvoiceId === sale.id,
+      );
+      const quantityOn = (invoice: (typeof invoices)[number], topId: string) =>
+        invoice.lines
+          .filter((line) => line.orderItemId === topId)
+          .reduce((sum, line) => sum + line.quantity, 0);
+
+      for (const topId of new Set(sale.lines.map((l) => l.orderItemId!))) {
+        const top = itemById.get(topId);
+        if (!top) continue;
+        const children = childrenOf.get(topId) ?? [];
+        // Combo: mỗi món con có `quantity` = số món mỗi bộ × số bộ.
+        const unitLines = children.length > 0 ? children : [top];
+        for (const unitLine of unitLines) {
+          const lineEvents = eventsByLine.get(unitLine.id);
+          if (!lineEvents?.length) continue;
+          const perSet =
+            unitLine === top || top.quantity <= 0
+              ? 1
+              : Math.round(unitLine.quantity / top.quantity);
+          const allocated = allocateInvoiceSerials(
+            lineEvents,
+            quantityOn(sale, topId) * perSet,
+            adjustments.map((adj) => quantityOn(adj, topId) * perSet),
+          );
+          const tag = (list: InvoiceSerial[]): InvoiceLineSerial[] =>
+            list.map((serial) => ({
+              ...serial,
+              sku: unitLine.sku,
+              productName: unitLine.productName,
+            }));
+          addSerials(result, sale.id, topId, tag(allocated.sale));
+          adjustments.forEach((adj, index) =>
+            addSerials(
+              result,
+              adj.id,
+              topId,
+              tag(allocated.adjustments[index]),
+            ),
+          );
+        }
+      }
+    }
+    return result;
   }
 
   private branchScope(user: AuthUser): { branchId?: string } {
@@ -162,10 +373,30 @@ export class InvoiceReadService {
 const num = (value: Prisma.Decimal | number | null) =>
   value === null ? null : Number(value);
 
-function toInvoiceResponse(row: InvoiceRow) {
+function addSerials(
+  map: InvoiceSerialMap,
+  invoiceId: string,
+  orderItemId: string,
+  serials: InvoiceLineSerial[],
+) {
+  if (serials.length === 0) return;
+  const byLine = map.get(invoiceId) ?? new Map<string, InvoiceLineSerial[]>();
+  byLine.set(orderItemId, [...(byLine.get(orderItemId) ?? []), ...serials]);
+  map.set(invoiceId, byLine);
+}
+
+function toInvoiceResponse(
+  row: InvoiceRow,
+  serials?: Map<string, InvoiceLineSerial[]>,
+) {
   const { order, lines, ...invoice } = row;
   return {
     ...invoice,
+    // Link xem công khai để nhân viên sao chép gửi khách; chỉ có khi hoá đơn đã phát hành và FRONTEND_URL đã đặt.
+    viewUrl:
+      invoice.status === InvoiceStatus.ISSUED
+        ? invoiceViewUrl(invoice.id)
+        : null,
     subtotal: num(invoice.subtotal),
     vatAmount: num(invoice.vatAmount),
     total: num(invoice.total),
@@ -193,6 +424,7 @@ function toInvoiceResponse(row: InvoiceRow) {
       vatRate: num(line.vatRate),
       amount: num(line.amount),
       discountAmount: num(line.discountAmount),
+      serials: (line.orderItemId && serials?.get(line.orderItemId)) || [],
     })),
   };
 }

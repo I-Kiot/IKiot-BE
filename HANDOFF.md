@@ -1567,3 +1567,54 @@ Nhánh `feat/hungld-security-hardening` ở BE và FE (base `dev`). Báo cáo au
 - Form tạo đơn (`create-order-form.tsx`): ô "Nhân viên bán hàng" đọc `GET /orders/sellers` (chỉ cần `orders:create`), không còn dùng danh sách `/users` chung với ô người phụ trách. Nhân viên không có `users:read` giờ chọn được người bán. Ô người phụ trách vẫn đọc `/users`. Tên hiển thị dùng chung `sellerLabel` (`lib/api/order.ts`) với quầy; người đang đăng nhập có hậu tố "(tôi)".
 - Quầy: thêm nút "Quét serial" (camera) cạnh ô tìm hàng. Nút mở `SerialCameraDialog` và quét liên tục tới khi bấm Xong. Mỗi QR nhãn chiếc thêm một chiếc vào giỏ, kèm serial. Ô tìm hàng (máy quét/Enter) và camera đi chung `addSerialToCart`. `SerialCameraDialog.max` giờ không bắt buộc: không truyền thì không tự đóng.
 - Đã chạy: FE `tsc` sạch, eslint chỉ còn lỗi cũ. Chưa thử trên trình duyệt, chưa thử camera thật (camera chỉ mở trên https hoặc localhost).
+
+## 2026-12-17 - Tách quyền báo cáo theo từng màn
+
+- `reports:read` (mở mọi báo cáo) bị bỏ, thay bằng 9 quyền: `reports:dashboard` (Tổng quan), `statistics` (Thống kê), `summary` (Báo cáo › Tổng hợp, gồm báo cáo tài chính và xuất Excel), `staff`, `sales_journal`, `cashflow`, `unreconciled`, `inventory_movement`, `debts`. Lý do: chủ shop không chỉnh được vai trò nào xem báo cáo nào.
+- BE: mỗi route `/stats/*` nhận quyền của mọi màn gọi nó (vd. `/stats/overview` nhận `dashboard`, `statistics`, `summary`). `GET /stats/export/report` kiểm thêm theo `section`: `staff` cần `reports:staff`, sheet khác cần `reports:summary`. Tool AI báo cáo đổi sang quyền của màn tương ứng.
+- Migration `20261217100000_split_report_permissions`: thêm 9 dòng danh mục, vai trò nào đang có `reports:read` được cấp đủ 9 quyền mới (không ai mất quyền xem), rồi xoá `reports:read` khỏi vai trò và danh mục. Seed cập nhật theo.
+- FE: menu và guard theo quyền riêng từng màn (`nav-leaf-permissions.ts`); màn Vai trò có nhóm mới "Báo cáo" (khối "Tổng quan & Thống kê" và khối "Xem báo cáo" với từng báo cáo), bỏ ô "Xem Tổng quan và Sổ thu chi" ở nhóm Thu ngân. `cash_flows:read` đi kèm ô Sổ thu chi. Biểu đồ số bán ra ở chi tiết hàng hóa cần `reports:statistics`; chấm đỏ Đối soát trên menu cần `reports:unreconciled`.
+- Đã chạy: `tsc` BE/FE sạch, `node scripts/check-permissions.js` OK, eslint chỉ còn lỗi cũ. **Chưa chạy** unit/e2e (đã sửa `smoke.e2e-spec.ts` và `ai-agent.service.spec.ts` theo quyền mới). Đã áp migration lên DB local `ikiot_db` (Quản lý và Kế toán nhận đủ 9 quyền, `reports:read` đã xoá khỏi danh mục). Chưa thử trên trình duyệt.
+- Chưa làm: breadcrumb "Báo cáo" của các trang con vẫn trỏ `/reports`, người chỉ có một báo cáo con bấm vào sẽ gặp trang không có quyền. `reports:export` vẫn chưa route nào kiểm.
+
+
+## 2026-12-17 - Serial trên chi tiết đơn, màn Hoá đơn và bản in hoá đơn
+
+- Không thêm bảng/cột. Serial dựng lại từ `stock_unit_events` (PACK / UNPACK / SHIP / RETURN / SALE_REVERSAL đều ghi `order_item_id`, kể cả sau khi chiếc rời đơn). Hàm thuần ở `stock-units/line-serials.ts`.
+- `GET /orders/:id`: mỗi dòng có `serials: [{ serialCode, serialSource, status }]`, status theo sự kiện cuối của chiếc trên dòng: PACKED / SOLD / RETURNED (chiếc huỷ đóng gói bị bỏ). Đây là tình trạng hiện tại.
+- `GET /invoices`, `GET /invoices/:id`: mỗi dòng hoá đơn có `serials: [{ serialCode, serialSource, sku, productName }]`, **chốt theo lúc phát hành**: hoá đơn bán = chiếc đã bán trừ chiếc trả trước phát hành; mỗi hoá đơn điều chỉnh lấy lần lượt chiếc trả về theo số lượng của nó (`allocateInvoiceSerials`). Chia theo số lượng, không so `issuedAt` (đồng hồ app) với `created_at` sự kiện (đồng hồ Postgres). Combo: serial ở các dòng món con, nhân theo số món mỗi bộ, kèm SKU món.
+- Giới hạn: serial hãng sửa sau khi trả về thì hoá đơn cũ hiện mã mới; chiếc sinh thêm khi trả nhiều hơn số đã bán không có `order_item_id` nên không hiện; combo lồng combo chỉ đọc một tầng con.
+- FE: serial dưới tên hàng ở chi tiết đơn (badge theo trạng thái), màn Hoá đơn và bản in (`invoice-serials.ts` gom theo SKU cho combo).
+- Đã chạy: `tsc` BE/FE sạch, eslint chỉ còn lỗi cũ. **Chưa chạy** unit (`line-serials.spec.ts` mới viết). Chưa thử trên trình duyệt.
+
+## 2026-12-17 - Trang xem hoá đơn công khai và email hoá đơn điện tử
+
+Không đổi database.
+
+- **Link xem hoá đơn**: `<FRONTEND_URL>/invoice/<invoiceId>.<chữ ký>` (`invoices/invoice-link.ts`). Chữ ký = HMAC-SHA256 của `invoice-view:<id>` bằng `accessTokenSecret()`, cắt 22 ký tự, so bằng `timingSafeEqual`; không cần cột mới. Không có `FRONTEND_URL` thì `invoiceViewUrl` trả `null` và không gửi mail. Đổi khoá token thì mọi link đã gửi hỏng.
+- **`GET /public/invoices/:token`** (`@Public`, giới hạn 20 lần/phút/IP): chỉ hoá đơn `ISSUED`; token sai và hoá đơn không có cùng trả 404 `INVOICE_NOT_FOUND`. Trả shop (tên, logo, địa chỉ, SĐT), số, ngày, tổng, tên và địa chỉ người mua, mã đơn, chi nhánh, các dòng kèm serial. Không có SĐT khách, người bán, ghi chú đơn.
+- **`GET /invoices`, `/invoices/:id`** thêm `viewUrl` (null khi chưa phát hành hoặc thiếu `FRONTEND_URL`).
+- **Email**: `InvoiceService.issueForOrder` gọi `InvoiceMailService.schedule(id)` (tham số `@Optional()` nên e2e dựng bằng tay không đổi). Hàm chạy trong transaction của route đơn nên chỉ hẹn giờ: mỗi lần (1,5 / 4 / 10 / 30 giây) đọc lại hoá đơn bằng kết nối riêng, chỉ gửi khi đã `ISSUED`, hết 4 lần thì bỏ. Chỉ hoá đơn `SALE`, và chỉ khi khách có `email`; `EmailService.sendInvoiceEmail` tự nuốt lỗi. Bỏ trống email thì không gửi.
+- **FE**: trang `/invoice/[token]` (ngoài `(protected)`, axios riêng không gắn token đăng nhập, nút In/Lưu PDF, có serial). Form tạo đơn có ô "Email (không bắt buộc)" cho khách mới. `CustomerPicker` bỏ nút thêm khách; thay bằng nút sửa (`EditCustomerDialog`: tên, SĐT, email, địa chỉ, giới tính) và cảnh báo vàng khi khách chưa có email (khách vãng lai `KH_VANGLAI` không sửa, không cảnh báo).
+- **Giới hạn**: hẹn giờ nằm trong bộ nhớ và không có cột "đã gửi" (không đổi DB): tiến trình khởi động lại trong vài chục giây sau khi phát hành thì mail của hoá đơn đó mất, chưa có nút gửi lại; chạy nhiều instance thì mỗi hoá đơn vẫn chỉ phát hành một lần nên chỉ một instance hẹn. Email chỉ tới khách khi `MAIL_*` đã cấu hình.
+- **Chưa kiểm chứng**: chưa chạy `invoice-link.spec.ts`, chưa gửi thử mail thật, chưa mở trang `/invoice/...` hay dialog sửa khách trên trình duyệt. Hoá đơn bán tại quầy cũng được gửi mail nếu khách có email (khách vãng lai không có). `tsc` BE và FE sạch.
+
+## 2026-12-17 - Chọn serial nhận lại ở màn kiểm hàng trả
+
+Không đổi database. `POST /order-returns/:id/inspect` đã nhận `items[].serials` từ trước nhưng FE không gửi nên BE luôn tự chọn chiếc (theo số thứ tự) trong các chiếc đã bán của dòng; khách trả đúng một chiếc trong đơn nhiều chiếc cùng SKU thì có thể ghi nhầm chiếc.
+
+- BE: `GET /order-returns/:id` thêm `items[].soldSerials: [{ serialCode, serialSource }]` khi đơn hoàn đang `INSPECTING` (rỗng ở trạng thái khác). Lấy từ `stock_units` đang `SOLD` của dòng, đúng tập `returnLineStock` chọn, nên serial người kiểm chọn không thể bị từ chối vì nằm ngoài tập này.
+- FE: dialog kiểm hàng (`return-detail-dialog.tsx`) hiện `SerialScanField` dưới mỗi dòng có serial, kiểm tại chỗ trong danh sách `soldSerials`, tối đa bằng số lượng trả; bỏ trống thì BE tự chọn như cũ. Danh sách chiếc chỉ có ở chi tiết nên dialog nạp `GET /order-returns/:id` khi mở đơn đang INSPECTING.
+- Chưa kiểm chứng: chưa có test e2e cho `soldSerials`, chưa mở màn trên trình duyệt. `tsc` và eslint sạch ở cả hai repo cho file đã sửa. Combo: dòng hoàn chỉ nhận loại dòng có tồn (`STOCKED_LINE_TYPES`, tức dòng món con chứ không phải dòng combo cha), và chiếc gắn đúng dòng món con, nên ô chọn serial hiện cho từng món; chưa thử với combo thật.
+- Bổ sung cùng ngày: dialog chi tiết đơn hoàn ghi serial dưới tên từng mặt hàng ở mọi trạng thái. `GET /order-returns/:id` trả `items[].soldSerials` (chờ nhận / đang kiểm: các chiếc đã bán của dòng) và `items[].returnedSerials` (đã xong: các chiếc đã nhận lại, đọc từ sự kiện `RETURN` mang `referenceType = ORDER_RETURN` và id đơn hoàn, nên chiếc sinh thêm khi trả nhiều hơn số đã bán không hiện). Danh sách `GET /order-returns` không mang hai trường này; dialog nạp chi tiết khi mở. Chưa có test e2e, chưa mở trên trình duyệt.
+
+## 2026-12-18 - Nhập hàng hoá từ Excel: theo dõi serial và trang "Serial"
+
+**Không đổi database.** Import trước đây tạo mọi SKU ở `trackingMode = NONE` nên tồn đầu kỳ không sinh chiếc nào; bật SERIAL về sau thì mọi chiếc có sẵn mang mã tự sinh và mã đó không sửa được, nên không còn cách gắn serial của hãng. Quyết định phải đưa ra lúc nhập.
+
+- **Cột "Theo dõi serial"** (Có/Không, mức SKU, `trackSerial`). Dịch vụ bật là lỗi dòng. `ProductImportService.import` đặt `trackingMode = SERIAL` trong hook `afterCreate`, ngay trước `recordOpeningStock`, nên không phải mở rộng `CreateProductItemDto` (form web không có trường này) và `serialItemIds` thấy SKU đã theo dõi.
+- **Trang "Serial"** (tuỳ chọn, cột SKU / Kho / Serial, mỗi dòng một chiếc). `parseImportRows(rows, lookups, serialRows)` gắn serial vào `OpeningStock.serials`, rồi `recordOpeningStock` truyền `manufacturerSerials` cho `mint` (N chiếc đầu lấy serial, còn lại tự sinh mã, đúng quy tắc nhận hàng). SKU tra theo SKU, trống thì theo mã hàng. Chỉ SKU của chính file; hàng đã có thì nhập serial ở màn nhận hàng.
+- Lỗi của trang Serial dùng cột `"<tên cột> (trang Serial)"` để FE hiển thị không cần đổi. Kiểm: SKU/kho không có, SKU chưa bật theo dõi, vượt tồn tại kho, serial trùng trong file hoặc trùng serial đã có (so viết thường), dài quá 64 ký tự. `mint` vẫn kiểm trùng lần nữa trong transaction.
+- Export thêm cột "Theo dõi serial" và điền trang Serial bằng các chiếc đang IN_STOCK hoặc PACKED của SKU đã bật theo dõi (cùng phạm vi với tồn kho ở trang Hàng hóa), SKU trống thì dùng mã hàng. (Bổ sung 2026-12-18: lúc đầu chỉ xuất cột, trang Serial để trống.) Chưa thử bằng file thật; chiếc đã bán không xuất.
+- Giới hạn: tối đa 20000 dòng Serial (`MAX_SERIAL_ROWS`); chưa kiểm tra ngưỡng `STOCK_UNIT_OPENING_TOO_LARGE` với file lớn.
+- **Chưa chạy**: unit test (đã viết thêm 10 ca ở `product-import.parser.spec.ts`), e2e `product-import-stock`, thử file Excel thật. `tsc` và eslint sạch.

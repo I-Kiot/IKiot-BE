@@ -6,6 +6,7 @@ import {
   ProductType,
 } from '../../../common/constants/product-status';
 import { LocationStatus } from '../../../common/constants/location-status';
+import { TrackingMode, UnitStatus } from '../../../common/constants/stock-unit';
 import {
   IMPORT_ATTRIBUTE_SLOTS,
   NO,
@@ -16,6 +17,7 @@ import {
 import {
   ProductImportService,
   type ProductSheetRow,
+  type ProductSheetSerial,
 } from '../import/product-import.service';
 import {
   EXPORTABLE_PRODUCT_TYPES,
@@ -63,6 +65,7 @@ export class ProductExportService {
             costPrice: true,
             vat: true,
             warrantyPeriod: true,
+            trackingMode: true,
             description: true,
             suppliers: {
               select: { supplier: { select: { supplierName: true } } },
@@ -115,6 +118,8 @@ export class ProductExportService {
       (await this.importer.categoryLabels(tenantId)).map((c) => [c.id, c.path]),
     );
     const rows: ProductSheetRow[] = [];
+    // SKU theo dõi serial -> khoá tra ở trang Serial (SKU, trống thì mã hàng).
+    const trackedKeys = new Map<string, string>();
     for (const product of products) {
       for (const item of product.productItems) {
         const row: ProductSheetRow = {
@@ -134,6 +139,13 @@ export class ProductExportService {
           costPrice: Number(item.costPrice),
           vat: item.vat === null ? undefined : Number(item.vat),
           warrantyPeriod: item.warrantyPeriod,
+          // Dịch vụ không theo dõi serial được: để trống, vì file nhập từ chối.
+          trackSerial:
+            product.productType === ProductType.SERVICE
+              ? undefined
+              : item.trackingMode === TrackingMode.SERIAL
+                ? YES
+                : NO,
           suppliers: item.suppliers
             .map((s) => s.supplier.supplierName)
             .join('; '),
@@ -159,9 +171,39 @@ export class ProductExportService {
           row[`attrUnit${i + 1}`] = detail.attribute?.unit;
           row[`attrValue${i + 1}`] = detail.value;
         });
+        if (row.trackSerial === YES) {
+          trackedKeys.set(item.id, item.sku?.trim() || item.productCode);
+        }
         rows.push(row);
       }
     }
-    return this.importer.buildFile(tenantId, rows);
+    return this.importer.buildFile(
+      tenantId,
+      rows,
+      await this.serialsOf(tenantId, trackedKeys),
+    );
+  }
+
+  /** Serial các chiếc còn trong kho (đang trên kệ hoặc đã đóng gói cho đơn), khớp với tồn kho ghi ở trang Hàng hóa. */
+  private async serialsOf(
+    tenantId: string,
+    keys: Map<string, string>,
+  ): Promise<ProductSheetSerial[]> {
+    if (keys.size === 0) return [];
+    const units = await this.prisma.stockUnit.findMany({
+      where: {
+        tenantId,
+        productItemId: { in: [...keys.keys()] },
+        status: { in: [UnitStatus.IN_STOCK, UnitStatus.PACKED] },
+        locationId: { not: null },
+      },
+      orderBy: [{ productItemId: 'asc' }, { unitNo: 'asc' }],
+      select: { productItemId: true, locationId: true, serialCode: true },
+    });
+    return units.map((unit) => ({
+      sku: keys.get(unit.productItemId)!,
+      locationId: unit.locationId!,
+      serial: unit.serialCode,
+    }));
   }
 }

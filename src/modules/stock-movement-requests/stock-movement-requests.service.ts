@@ -980,17 +980,31 @@ export class StockMovementService {
       tenantId: string;
       actorId: string;
       note: string;
-      lines: { locationId: string; productItemId: string; quantity: number }[];
+      lines: {
+        locationId: string;
+        productItemId: string;
+        quantity: number;
+        /** Serial hãng cho các chiếc đầu của dòng (SKU theo dõi serial); phần còn lại tự sinh mã. */
+        manufacturerSerials?: readonly string[];
+      }[];
     },
   ): Promise<string[]> {
     const byLocation = new Map<
       string,
-      { productItemId: string; quantity: number }[]
+      {
+        productItemId: string;
+        quantity: number;
+        manufacturerSerials?: readonly string[];
+      }[]
     >();
     for (const line of args.lines) {
       if (line.quantity <= 0) continue;
       const list = byLocation.get(line.locationId) ?? [];
-      list.push({ productItemId: line.productItemId, quantity: line.quantity });
+      list.push({
+        productItemId: line.productItemId,
+        quantity: line.quantity,
+        manufacturerSerials: line.manufacturerSerials,
+      });
       byLocation.set(line.locationId, list);
     }
 
@@ -1051,6 +1065,7 @@ export class StockMovementService {
             ref: { type: InventoryRefType.STOCK_MOVEMENT, id: movement.id },
             actorId: args.actorId,
             autoAssigned: true,
+            manufacturerSerials: line.manufacturerSerials,
           });
         }
       }

@@ -3998,13 +3998,13 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     });
     const staffToken = staffLogin.body.data.accessToken;
 
-    // Không có reports:read thì guard chặn dashboard trước khi chạy bất kỳ bước phạm vi nào.
+    // Không có quyền báo cáo nào thì guard chặn dashboard trước khi chạy bất kỳ bước phạm vi nào.
     await http().get('/stats/overview').set(auth(staffToken)).expect(403);
 
     await http()
       .patch(`/roles/${roleId}`)
       .set(auth())
-      .send({ permissions: [{ resource: 'reports', action: 'read' }] })
+      .send({ permissions: [{ resource: 'reports', action: 'dashboard' }] })
       .expect(200);
 
     // Tài khoản được phân công chỉ xem được địa điểm của mình.

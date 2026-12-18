@@ -6,14 +6,14 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import type { AuthUser } from '../../common/types/auth-user.type';
 
-/** Báo cáo tài chính so sánh nhiều tháng / quý / năm, cần `reports:read` như mọi báo cáo khác. */
+/** Báo cáo tài chính so sánh nhiều tháng / quý / năm, thuộc màn Tổng hợp nên cần `reports:summary`. */
 @ApiTags('stats')
 @ApiBearerAuth('bearer')
 @Controller('stats')
 export class FinancialStatementController {
   constructor(private readonly service: FinancialStatementService) {}
 
-  @Permissions('reports', 'read')
+  @Permissions('reports', 'summary')
   @Get('financial-statement')
   statement(
     @CurrentUser() user: AuthUser,

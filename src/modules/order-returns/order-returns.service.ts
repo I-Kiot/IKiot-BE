@@ -24,7 +24,7 @@ import { sliceValue, toDong } from '../../common/utils/money';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
 import { returnLineStock } from '../orders/order-line-units';
-import { UnitEventType } from '../../common/constants/stock-unit';
+import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { InventoryService } from '../inventories/inventories.service';
 import { OrderService } from '../orders/orders.service';
 import { canTransition } from '../orders/order-status';
@@ -220,14 +220,99 @@ export class OrderReturnService {
   async findOne(user: AuthUser, tenantId: string, id: string) {
     const row = await this.load(user, tenantId, id);
     const base = toOrderReturn(row);
+    const lineIds = row.items.map((item) => item.orderItemId);
+    // Chờ nhận / đang kiểm: các chiếc đã bán của dòng (người kiểm chọn trong đó). Đã xong: đúng các chiếc đã nhận lại.
+    const open =
+      row.status === OrderReturnStatus.REQUESTED ||
+      row.status === OrderReturnStatus.INSPECTING;
+    const empty = new Map<
+      string,
+      { serialCode: string; serialSource: string }[]
+    >();
+    const sold = open ? await this.soldSerials(tenantId, lineIds) : empty;
+    const returned =
+      row.status === OrderReturnStatus.COMPLETED
+        ? await this.returnedSerials(tenantId, id, lineIds)
+        : empty;
     // Đang kiểm hàng: kèm gợi ý số hoàn để màn hình điền sẵn (người kiểm quyết số cuối).
     return {
       ...base,
+      items: base.items.map((item) => ({
+        ...item,
+        soldSerials: sold.get(item.orderItemId) ?? [],
+        returnedSerials: returned.get(item.orderItemId) ?? [],
+      })),
       refundSuggestion:
         row.status === OrderReturnStatus.INSPECTING
           ? await this.refundSuggestion(row)
           : null,
     };
+  }
+
+  /**
+   * Các chiếc đang ở trạng thái đã bán của từng dòng đơn, cùng tập mà `returnLineStock` chọn khi nhận lại:
+   * serial người kiểm gửi lên phải nằm trong đây, nên màn hình chỉ cho chọn từ danh sách này.
+   */
+  private async soldSerials(tenantId: string, orderItemIds: string[]) {
+    const units = await this.prisma.stockUnit.findMany({
+      where: {
+        tenantId,
+        orderItemId: { in: orderItemIds },
+        status: UnitStatus.SOLD,
+      },
+      orderBy: { unitNo: 'asc' },
+      select: { orderItemId: true, serialCode: true, serialSource: true },
+    });
+    const byLine = new Map<
+      string,
+      { serialCode: string; serialSource: string }[]
+    >();
+    for (const unit of units) {
+      if (!unit.orderItemId) continue;
+      const list = byLine.get(unit.orderItemId) ?? [];
+      list.push({
+        serialCode: unit.serialCode,
+        serialSource: unit.serialSource,
+      });
+      byLine.set(unit.orderItemId, list);
+    }
+    return byLine;
+  }
+
+  /**
+   * Các chiếc đã nhận lại của đơn hoàn này, đọc từ sự kiện RETURN mang đúng chứng từ. Chiếc sinh thêm khi trả
+   * nhiều hơn số đã bán không gắn dòng đơn nên không hiện ở đây.
+   */
+  private async returnedSerials(
+    tenantId: string,
+    returnId: string,
+    orderItemIds: string[],
+  ) {
+    const events = await this.prisma.stockUnitEvent.findMany({
+      where: {
+        tenantId,
+        type: UnitEventType.RETURN,
+        referenceType: InventoryRefType.ORDER_RETURN,
+        referenceId: returnId,
+        orderItemId: { in: orderItemIds },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        orderItemId: true,
+        unit: { select: { serialCode: true, serialSource: true } },
+      },
+    });
+    const byLine = new Map<
+      string,
+      { serialCode: string; serialSource: string }[]
+    >();
+    for (const event of events) {
+      if (!event.orderItemId) continue;
+      const list = byLine.get(event.orderItemId) ?? [];
+      list.push(event.unit);
+      byLine.set(event.orderItemId, list);
+    }
+    return byLine;
   }
 
   /** Gợi ý số hoàn khi kiểm hàng trả. */

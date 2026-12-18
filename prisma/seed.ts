@@ -299,7 +299,37 @@ const CATALOG: Record<
     actions: ['create', 'read', 'update', 'delete', 'calculate', 'apply'],
     label: 'Khuyến mãi',
   },
-  reports: { actions: ['read', 'export'], label: 'Báo cáo' },
+  // `read` cũ mở mọi báo cáo một lượt; tách 2026-12-17 thành một quyền mỗi màn
+  // (migration `20261217100000_split_report_permissions`). `export` chưa route nào kiểm.
+  reports: {
+    actions: [
+      'dashboard',
+      'statistics',
+      'summary',
+      'staff',
+      'sales_journal',
+      'cashflow',
+      'unreconciled',
+      'inventory_movement',
+      'debts',
+      'export',
+    ],
+    label: 'Báo cáo',
+    descriptions: {
+      dashboard: 'Màn Tổng quan: doanh thu, đơn cần xử lý, cảnh báo tồn.',
+      statistics:
+        'Màn Thống kê: biểu đồ tăng trưởng, so sánh kỳ, giờ bán; số bán ra ở chi tiết hàng hóa.',
+      summary:
+        'Báo cáo › Tổng hợp: kết quả bán hàng, doanh thu, thu chi, tồn kho, báo cáo tài chính và xuất Excel.',
+      staff: 'Báo cáo › Nhân viên: doanh thu theo nhân viên.',
+      sales_journal: 'Báo cáo › Sổ doanh thu.',
+      cashflow: 'Báo cáo › Sổ thu chi.',
+      unreconciled:
+        'Báo cáo › Đối soát tiền: tiền shipper chưa nộp, SePay chưa xử lý, thu dư.',
+      inventory_movement: 'Báo cáo › Nhập – xuất – tồn.',
+      debts: 'Báo cáo › Công nợ khách hàng và nhà cung cấp.',
+    },
+  },
   cash_drawers: {
     // Hệ thống cũ chỉ mở và chốt ca, không sửa ca trực tiếp.
     actions: [
