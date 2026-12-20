@@ -1618,3 +1618,11 @@ Không đổi database. `POST /order-returns/:id/inspect` đã nhận `items[].s
 - Export thêm cột "Theo dõi serial" và điền trang Serial bằng các chiếc đang IN_STOCK hoặc PACKED của SKU đã bật theo dõi (cùng phạm vi với tồn kho ở trang Hàng hóa), SKU trống thì dùng mã hàng. (Bổ sung 2026-12-18: lúc đầu chỉ xuất cột, trang Serial để trống.) Chưa thử bằng file thật; chiếc đã bán không xuất.
 - Giới hạn: tối đa 20000 dòng Serial (`MAX_SERIAL_ROWS`); chưa kiểm tra ngưỡng `STOCK_UNIT_OPENING_TOO_LARGE` với file lớn.
 - **Chưa chạy**: unit test (đã viết thêm 10 ca ở `product-import.parser.spec.ts`), e2e `product-import-stock`, thử file Excel thật. `tsc` và eslint sạch.
+
+## 2026-12-20 - Chặn xoá chi nhánh/kho khi còn dữ liệu liên quan
+
+- `DELETE /branches/:id` và `/warehouses/:id` trước đây chỉ chặn khi còn nhân viên. Giờ `LocationService.remove` gọi `findLocationBlockers` (`locations/location-dependents.ts`) và trả 400 `LOCATION_HAS_DEPENDENTS` kèm `errors: [{ key, label, count }]` cho từng loại còn sót: nhân viên, tồn kho (`stock` hoặc `locked_stock` > 0), phiếu kho chưa xong, đơn / phiếu xuất kho / yêu cầu sản xuất / phiếu trả chưa xong, ca két đang mở, ca làm việc chưa kết thúc, gian hàng sàn đang liên kết, địa điểm khác dùng làm nơi xuất hàng mặc định.
+- Không đếm lịch sử đã đóng (xoá mềm vẫn giữ các dòng đó). Chuyển ACTIVE <-> INACTIVE giữ nguyên. `messages.staffStillAttached` đổi thành `hasDependents`; mã `LOCATION_STAFF_STILL_ATTACHED` không còn được ném nhưng giữ trong danh mục.
+- FE: `locationBlockersMessage` (`lib/api/error-codes.ts`) dựng câu "Chưa thể xoá ... vì vẫn còn: ...", dùng ở `settings/page.tsx` (chi nhánh, kho) và `use-branch-switcher.ts`.
+- **Chưa chạy**: e2e `test/location-delete.e2e-spec.ts` (mới viết), unit test, thử trên UI. `tsc`, eslint và `check-permissions` sạch cả hai repo.
+- Chưa làm: khôi phục chi nhánh/kho đã xoá (hiện chỉ có đường vòng `PATCH status: ACTIVE`).

@@ -13,6 +13,7 @@ import { isSameName } from '../../common/utils/same-name';
 import { LOCATION_INCLUDE } from './location.types';
 import type { LocationConfig, LocationRow } from './location.types';
 import { locationReadScope } from './location-read-scope';
+import { findLocationBlockers } from './location-dependents';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { Prisma } from '../../../generated/prisma/client';
@@ -206,18 +207,13 @@ export abstract class LocationService {
       });
     }
 
-    // Chặn xoá khi còn nhân viên gắn vào.
-    const staffCount = await this.prisma.user.count({
-      where: {
-        tenantId,
-        locationId: id,
-        status: { not: UserStatus.DELETED },
-      },
-    });
-    if (staffCount > 0) {
+    // Còn dữ liệu đang vận hành thì không xoá; báo đủ từng loại để người dùng xử lý.
+    const blockers = await findLocationBlockers(this.prisma, tenantId, id);
+    if (blockers.length > 0) {
       throw new BadRequestException({
-        code: ErrorCode.LOCATION_STAFF_STILL_ATTACHED,
-        message: this.config.messages.staffStillAttached(staffCount),
+        code: ErrorCode.LOCATION_HAS_DEPENDENTS,
+        message: this.config.messages.hasDependents(blockers),
+        errors: blockers,
       });
     }
 
