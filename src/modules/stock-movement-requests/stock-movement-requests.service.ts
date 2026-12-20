@@ -506,11 +506,8 @@ export class StockMovementService {
     const tenantId = this.tenantOf(user);
     const request = await this.findRow(tenantId, id);
     this.assertCanActAt(user, this.destination(request));
-    const receivableStatuses = this.receivableStatuses(
-      user,
-      request.movementType,
-    );
-    this.assertStatus(request, receivableStatuses);
+    // Mọi loại phiếu, kể cả phiếu nhập do chủ shop nhận, đều phải "Giao hàng" trước.
+    this.assertStatus(request, [MovementStatus.IN_TRANSIT]);
     // Chặn combo / dịch vụ.
     assertHoldsStock(request.details.map((line) => line.productItem));
 
@@ -590,7 +587,7 @@ export class StockMovementService {
     const { received, creditWarning } = await this.prisma.$transaction(
       async (tx) => {
         // Chiếm phiếu trước khi ghi tồn và công nợ.
-        await this.claim(tx, tenantId, id, receivableStatuses, {
+        await this.claim(tx, tenantId, id, [MovementStatus.IN_TRANSIT], {
           status: MovementStatus.RECEIVED,
           receivedById: user.userId,
           receivedAt: new Date(),
@@ -1543,15 +1540,6 @@ export class StockMovementService {
         message: 'An item may appear only once on a stock movement',
       });
     }
-  }
-
-  /** Trạng thái người này được nhận hàng: đơn nhập chưa vận chuyển chỉ chủ shop nhận được. */
-  private receivableStatuses(user: AuthUser, movementType: string): string[] {
-    const isLocationStaff = this.postingOf(user) !== null;
-    if (movementType === MovementType.IMPORT && !isLocationStaff) {
-      return [MovementStatus.PENDING, MovementStatus.IN_TRANSIT];
-    }
-    return [MovementStatus.IN_TRANSIT];
   }
 
   private assertStatus(request: MovementRow, allowed: readonly string[]): void {

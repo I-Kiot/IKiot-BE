@@ -189,13 +189,17 @@ describe('manufacturer serials on supplier imports', () => {
     }
   });
 
-  const importOf = (productItemId: string, quantity: number) =>
-    movements.create(owner, {
+  /** Phiếu nhập đã giao, sẵn sàng để nhận. */
+  const importOf = async (productItemId: string, quantity: number) => {
+    const created = await movements.create(owner, {
       movementType: 'IMPORT',
       fromSupplierId: supplierId,
       toLocationId: warehouseId,
       details: [{ productItemId, quantity, importPrice: 100 }],
     });
+    await movements.ship(owner, created.id);
+    return created;
+  };
 
   it('uses given serials as the unit code and generates the rest', async () => {
     const created = await importOf(item, 3);

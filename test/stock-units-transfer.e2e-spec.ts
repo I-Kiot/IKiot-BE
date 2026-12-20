@@ -201,6 +201,7 @@ describe('stock units on stock movements', () => {
       toLocationId: warehouseId,
       details: [{ productItemId: item, quantity: 3, importPrice: 100 }],
     });
+    await movements.ship(owner, created.id);
     // Phiếu nhập không nhận serial.
     expect(
       await codeOf(

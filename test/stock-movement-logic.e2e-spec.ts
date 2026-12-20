@@ -352,7 +352,7 @@ describe('stock movement logic', () => {
     expect(await notified(bystander.userId)).toEqual([]);
   });
 
-  it('lets the owner receive a supplier import that is still pending', async () => {
+  it('makes the owner ship a supplier import before receiving it', async () => {
     const item = await makeItem();
     const supplier = await prisma.supplier.create({
       data: { tenantId, supplierName: `NCC ${item}` },
@@ -363,9 +363,16 @@ describe('stock movement logic', () => {
       toLocationId: warehouseId,
       details: [{ productItemId: item, quantity: 2, importPrice: 100 }],
     });
-    await movements.receive(owner, created.id, {
+    const receipt = {
       details: [{ productItemId: item, receivedQuantity: 2 }],
-    });
+    };
+    expect(await codeOf(movements.receive(owner, created.id, receipt))).toBe(
+      ErrorCode.STOCK_MOVEMENT_STATUS_INVALID,
+    );
+    expect(await stockAt(warehouseId, item)).toBe(0);
+
+    await movements.ship(owner, created.id);
+    await movements.receive(owner, created.id, receipt);
     expect(await stockAt(warehouseId, item)).toBe(2);
   });
 });

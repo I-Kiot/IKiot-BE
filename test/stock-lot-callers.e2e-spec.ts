@@ -191,6 +191,7 @@ describe('stock callers on lots (imports, transfers, stocktakes, till)', () => {
         })
       ).importSource,
     ).toBe('SUPPLIER');
+    await movements.ship(owner, created.id);
     await movements.receive(owner, created.id, {
       details: [{ productItemId: itemId, receivedQuantity: 10 }],
     });
