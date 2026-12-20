@@ -10,6 +10,7 @@ import { PaymentTerms } from '../../common/constants/customer-debt';
 import { SalesJournalEntryType } from '../../common/constants/sales-journal';
 import { refundableFor } from '../customers/customer-debt.service';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertDrawerCovers } from '../cash-drawer-sessions/drawer-balance';
 import { writePaymentCashFlow } from './order-cash-flow';
 import { toDong } from '../../common/utils/money';
 import type { AuthUser } from '../../common/types/auth-user.type';
@@ -27,6 +28,21 @@ import {
   type DerivedPayment,
 } from './payment-status';
 
+/** Két của chi nhánh bán phải đủ cho khoản hoàn tiền mặt; chuyển khoản thì không liên quan tới két. */
+export async function assertRefundCovered(
+  tx: Prisma.TransactionClient,
+  order: { tenantId: string; branchId: string },
+  amount: number,
+  method: string | undefined,
+): Promise<void> {
+  if (method !== PaymentMethod.CASH) return;
+  await assertDrawerCovers(tx, {
+    tenantId: order.tenantId,
+    branchId: order.branchId,
+    amount,
+  });
+}
+
 /** Ghi khoản hoàn tiền và dòng chi; bên gọi tự đồng bộ trạng thái và ghi sự kiện. */
 export async function recordRefundPayment(
   tx: Prisma.TransactionClient,
@@ -42,6 +58,8 @@ export async function recordRefundPayment(
   },
 ): Promise<{ id: string }> {
   const { order, now } = input;
+  // Hoàn tiền mặt lấy từ két chi nhánh của đơn: két phải đang mở và đủ tiền.
+  await assertRefundCovered(tx, order, input.amount, input.method);
   const payment = await tx.payment.create({
     data: {
       tenantId: order.tenantId,

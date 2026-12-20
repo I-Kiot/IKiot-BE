@@ -31,6 +31,7 @@ import {
 import { SystemRole } from './../src/common/constants/system-role';
 import type { AuthUser } from './../src/common/types/auth-user.type';
 import { deleteTenantMoneyTrail } from './helpers/cleanup-money';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Dựng một DTO query như class-transformer sẽ làm từ query string. */
 function query<T extends StatsQueryDto>(Dto: new () => T, input: object): T {
@@ -191,6 +192,7 @@ describe('stats on the sales journal + reconciliation reports', () => {
         }),
       );
     }
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   afterAll(async () => {
@@ -208,6 +210,7 @@ describe('stats on the sales journal + reconciliation reports', () => {
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.location.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });

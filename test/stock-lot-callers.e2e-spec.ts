@@ -9,6 +9,7 @@ import { OrderService } from './../src/modules/orders/orders.service';
 import { InvoiceReadService } from './../src/modules/invoices/invoices-read.service';
 import { SystemRole } from './../src/common/constants/system-role';
 import type { AuthUser } from './../src/common/types/auth-user.type';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 // Kiểm các đường tồn kho cũ vẫn giữ tổng lô = stock (Postgres thật).
 describe('stock callers on lots (imports, transfers, stocktakes, till)', () => {
@@ -134,6 +135,7 @@ describe('stock callers on lots (imports, transfers, stocktakes, till)', () => {
         costPrice: 80,
       },
     });
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId });
   });
 
   // Luôn gọi app.close() khi dọn.
@@ -167,6 +169,7 @@ describe('stock callers on lots (imports, transfers, stocktakes, till)', () => {
     await prisma.supplier.deleteMany({ where });
     await prisma.productItem.deleteMany({ where });
     await prisma.product.deleteMany({ where });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where });
     await prisma.warehouse.deleteMany({ where });
     await prisma.location.deleteMany({ where });

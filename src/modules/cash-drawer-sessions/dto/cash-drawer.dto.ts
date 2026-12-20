@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -86,6 +87,24 @@ export class FinalizeCashDrawerDto {
     typeof value === 'string' ? value.trim() : value,
   )
   note?: string;
+}
+
+/** Chủ đưa thêm tiền mặt vào két đang mở. */
+export class TopUpCashDrawerDto {
+  @Type(() => Number)
+  @IsInt({ message: 'Số tiền nạp phải là số nguyên' })
+  @Min(1, { message: 'Số tiền nạp phải lớn hơn 0' })
+  @Max(999_999_999_999, { message: 'Số tiền nạp quá lớn' })
+  amount: number;
+
+  /** Nguồn tiền hoặc lý do, hiện trong sổ thu chi và lịch sử két. */
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(3, { message: 'Vui lòng ghi lý do nạp tiền' })
+  @MaxLength(300)
+  reason: string;
 }
 
 /** Mở lại két đã chốt nhầm trong ngày: ai nhận két và vì sao. */

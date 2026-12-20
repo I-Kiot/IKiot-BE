@@ -21,6 +21,7 @@ import {
   QueryCashVarianceDto,
   ReopenCashDrawerDto,
   SubmitShiftLogDto,
+  TopUpCashDrawerDto,
 } from './dto/cash-drawer.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
@@ -157,6 +158,18 @@ export class CashDrawerSessionController {
     @Body() dto: SubmitShiftLogDto,
   ) {
     return this.service.submitShiftLog(user, id, dto);
+  }
+
+  /** Chủ đưa thêm tiền vào két đang mở; cùng quyền với mở két, vì đó cũng là bỏ tiền của chủ vào két. */
+  @Permissions('cash_drawers', 'open')
+  @HttpCode(HttpStatus.OK)
+  @Post(':id/top-up')
+  topUp(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: TopUpCashDrawerDto,
+  ) {
+    return this.service.topUp(user, id, dto);
   }
 
   /** Mở lại két chốt nhầm trong ngày; cùng quyền với chốt két. */

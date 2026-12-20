@@ -11,6 +11,7 @@ import { OrderReturnService } from './../src/modules/order-returns/order-returns
 import { SystemRole } from './../src/common/constants/system-role';
 import type { AuthUser } from './../src/common/types/auth-user.type';
 import { stockUnitViolations } from './helpers/stock-unit-invariants';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Bán quầy, huỷ / trả đơn quầy và kiểm hàng hoàn theo từng chiếc (Postgres thật). */
 describe('Stock units – counter sale, cancel and returns', () => {
@@ -169,6 +170,7 @@ describe('Stock units – counter sale, cancel and returns', () => {
     await setStock(itemA, 6);
     await setStock(itemB, 4);
     await tracking.setTracking(tenantId, userId, itemA, 'SERIAL');
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId });
   });
 
   afterAll(async () => {
@@ -204,6 +206,7 @@ describe('Stock units – counter sale, cancel and returns', () => {
     await prisma.auditLog.deleteMany({ where });
     await prisma.productItem.deleteMany({ where });
     await prisma.product.deleteMany({ where });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where });
     await prisma.location.deleteMany({ where });
     await prisma.user.deleteMany({ where });

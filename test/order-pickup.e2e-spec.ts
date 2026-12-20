@@ -41,6 +41,7 @@ import { assertMoneyInvariants } from './helpers/money-invariants';
 import { writePaymentCashFlow } from './../src/modules/orders/order-cash-flow';
 import { syncOrderPaymentStatus } from './../src/modules/orders/payment-status';
 import { CashFlowCategory } from './../src/common/constants/cash-flow-category';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Kiểm đơn khách tới lấy: thu tại quầy và giao hàng (Postgres thật). */
 describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', () => {
@@ -272,6 +273,7 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
         },
       }),
     );
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   afterAll(async () => {
@@ -292,6 +294,7 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.location.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });

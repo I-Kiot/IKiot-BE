@@ -16,6 +16,7 @@ import {
 } from './../src/common/constants/inventory-ledger';
 import { assertMoneyInvariants } from './helpers/money-invariants';
 import { deleteTenantMoneyTrail } from './helpers/cleanup-money';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Smoke test các module đã port (Postgres thật). */
 jest.setTimeout(120_000);
@@ -1154,16 +1155,25 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     });
     expect(Number(total._sum.amount)).toBe(Number(supplier.outstandingDebt));
 
-    // Trả nợ tiền mặt từ két của kho.
-    const drawerPaid = await http()
+    // Kho không có két; trả nợ từ két thì chi nhánh phải đang mở két.
+    await http()
       .post(`/suppliers/${supplierId}/payments`)
       .set(auth())
       .send({ amount: 50000, locationId: warehouseId })
+      .expect(400);
+    await http()
+      .post(`/suppliers/${supplierId}/payments`)
+      .set(auth())
+      .send({ amount: 50000, locationId: branchId })
+      .expect(409);
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
+    const drawerPaid = await http()
+      .post(`/suppliers/${supplierId}/payments`)
+      .set(auth())
+      .send({ amount: 50000, locationId: branchId })
       .expect(200);
     expect(drawerPaid.body.data.paymentTransaction.fund).toBe('DRAWER');
-    expect(drawerPaid.body.data.paymentTransaction.locationId).toBe(
-      warehouseId,
-    );
+    expect(drawerPaid.body.data.paymentTransaction.locationId).toBe(branchId);
 
     // Sổ chỉ ghi thêm: UPDATE bị trigger chặn.
     await expect(
@@ -2692,6 +2702,8 @@ describe('smoke: products / inventory / staff / stock movements', () => {
   });
 
   it('runs a cash drawer through a full day, including a handover', async () => {
+    // Bỏ két mở tạm cho các đơn phía trên: kịch bản này tự mở két đầu tiên của chi nhánh.
+    await clearDrawers(prisma, tenantId);
     // Nhân viên cần quyền quầy cho kịch bản này.
     await http()
       .patch(`/roles/${roleId}`)

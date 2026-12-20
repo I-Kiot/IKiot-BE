@@ -42,6 +42,7 @@ import { ErrorCode } from './../src/common/errors/error-codes';
 import type { AuthUser } from './../src/common/types/auth-user.type';
 import { assertMoneyInvariants } from './helpers/money-invariants';
 import { deleteTenantMoneyTrail } from './helpers/cleanup-money';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 const MIN = 60_000;
 const LATE = () => new Date(Date.now() + 16 * MIN);
@@ -359,6 +360,7 @@ describe('POS payments + SePay ledger', () => {
         }),
       );
     }
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   beforeEach(() => {
@@ -393,6 +395,7 @@ describe('POS payments + SePay ledger', () => {
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.location.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });

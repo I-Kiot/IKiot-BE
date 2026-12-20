@@ -24,6 +24,7 @@ import {
   QueryCashVarianceDto,
   ReopenCashDrawerDto,
   SubmitShiftLogDto,
+  TopUpCashDrawerDto,
 } from './dto/cash-drawer.dto';
 import { summarizeByCashier } from './cashier-summary';
 import {
@@ -34,9 +35,20 @@ import {
 } from './cash-reconciliation';
 import { PaymentMethod } from '../../common/constants/payment-method';
 import { FlowType } from '../stats/stats.constants';
-import { CashFlowFund } from '../../common/constants/cash-flow-category';
+import {
+  CashFlowCategory,
+  CashFlowFund,
+} from '../../common/constants/cash-flow-category';
+import { NotificationService } from '../notifications/notifications.service';
+import { CashDrawerNotificationTemplates } from '../notifications/templates/cash-drawer.templates';
+import { lockOpenDrawer, topUpRowSql } from './drawer-balance';
 import { Prisma } from '../../../generated/prisma/client';
-import { bookClosing, bookOpening, keptAmountOf } from './drawer-cash-flow';
+import {
+  bookClosing,
+  bookOpening,
+  bookTopUp,
+  keptAmountOf,
+} from './drawer-cash-flow';
 import {
   ReportSheet,
   formatDateVi,
@@ -122,6 +134,7 @@ interface SessionCashRow {
   sessionId: string;
   cashIn: Prisma.Decimal;
   cashOut: Prisma.Decimal;
+  topUp: Prisma.Decimal;
   movementCount: number;
 }
 
@@ -131,6 +144,12 @@ const MAX_REPORT_DAYS = 366;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** Két tiền theo ngày của chi nhánh: mở, chuyển ca qua sổ ca, chốt một lần. */
+/** Vế thu ở quỹ Két của một lần chuyển quỹ; ghi sau lúc mở két thì là tiền nạp thêm (xem `topUpRowSql`). */
+const TOP_UP_WHERE = {
+  category: CashFlowCategory.FUND_TRANSFER_IN,
+  fund: CashFlowFund.DRAWER,
+} as const;
+
 /** Két được mở lại sau lần ghi sổ ca này (lần trả két cuối trước khi chốt nhầm). */
 function reopenedAfter(
   session: { lastReopenedAt: Date | null },
@@ -144,7 +163,10 @@ function reopenedAfter(
 
 @Injectable()
 export class CashDrawerSessionService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifications: NotificationService,
+  ) {}
 
   async open(user: AuthUser, dto: OpenCashDrawerDto) {
     const tenantId = this.tenantOf(user);
@@ -433,7 +455,7 @@ export class CashDrawerSessionService {
     const session = await this.findRow(user, id);
     const window = sessionWindow(session);
 
-    const [movements, nonCash] = await Promise.all([
+    const [movements, topUps, nonCash] = await Promise.all([
       this.prisma.cashFlow.findMany({
         where: {
           ...this.sessionFlowWhere(session.tenantId, session.branchId, window),
@@ -444,6 +466,23 @@ export class CashDrawerSessionService {
           cashDrawerSessionId: null,
         },
         select: { id: true, createdAt: true, flowType: true, amount: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.cashFlow.findMany({
+        where: {
+          cashDrawerSessionId: session.id,
+          ...TOP_UP_WHERE,
+          // Sau lúc mở: dòng ghi đúng lúc mở đã nằm trong tiền đầu ca.
+          createdAt: { gt: window.start },
+        },
+        select: {
+          id: true,
+          createdAt: true,
+          flowType: true,
+          amount: true,
+          description: true,
+          createdBy: { select: STAFF_SELECT },
+        },
         orderBy: { createdAt: 'asc' },
       }),
       this.prisma.cashFlow.groupBy({
@@ -468,11 +507,19 @@ export class CashDrawerSessionService {
         amount: Number(log.amount),
         loggedAt: log.loggedAt,
       })),
-      movements: movements.map((row): CashMovement => ({
-        at: row.createdAt,
-        flowType: row.flowType,
-        amount: Number(row.amount),
-      })),
+      movements: [
+        ...movements.map((row): CashMovement => ({
+          at: row.createdAt,
+          flowType: row.flowType,
+          amount: Number(row.amount),
+        })),
+        ...topUps.map((row): CashMovement => ({
+          at: row.createdAt,
+          flowType: row.flowType,
+          amount: Number(row.amount),
+          topUp: true,
+        })),
+      ],
     });
 
     return {
@@ -489,6 +536,13 @@ export class CashDrawerSessionService {
       segments: result.segments.map((segment) =>
         this.nameStaff(segment, session),
       ),
+      topUps: topUps.map((row) => ({
+        id: row.id,
+        at: row.createdAt,
+        amount: Number(row.amount),
+        description: row.description,
+        createdBy: row.createdBy ? withNestedProfile(row.createdBy) : null,
+      })),
       nonCash: nonCash.map((row) => ({
         paymentMethod: row.paymentMethod,
         flowType: row.flowType,
@@ -531,7 +585,7 @@ export class CashDrawerSessionService {
     const workbook = newWorkbook();
     const sheet = new ReportSheet(
       workbook.addWorksheet('Lịch sử két'),
-      [12, 22, 14, 14, 14, 14, 14, 14, 14, 14, 14],
+      [12, 22, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14],
     );
     sheet.title('Lịch sử két tiền', [
       `Từ ngày ${formatDateVi(day(fromDate))} đến ngày ${formatDateVi(day(toDate))} - ${place}`,
@@ -544,13 +598,14 @@ export class CashDrawerSessionService {
         'Đầu ca',
         'Thu tiền mặt',
         'Chi tiền mặt',
+        'Nạp thêm',
         'Theo sổ',
         'Đếm được',
         'Chênh lệch',
         'Chủ rút về',
         'Để lại',
       ],
-      [3, 4, 5, 6, 7, 8, 9, 10],
+      [3, 4, 5, 6, 7, 8, 9, 10, 11],
     );
     for (const row of rows) {
       sheet.dataRow([
@@ -564,6 +619,7 @@ export class CashDrawerSessionService {
         row.openingAmount,
         row.cashIn,
         row.cashOut,
+        row.topUp,
         row.expectedClosing,
         row.countedClosing,
         row.variance,
@@ -580,6 +636,7 @@ export class CashDrawerSessionService {
         null,
         null,
         null,
+        totals.topUp,
         null,
         null,
         totals.totalVariance,
@@ -652,18 +709,25 @@ export class CashDrawerSessionService {
     const end = new Date(
       Math.max(...windows.map((w) => w.window.end.getTime())),
     );
-    // Cùng điều kiện với `reconcile`: tiền mặt qua két, bỏ dòng két tự ghi.
+    // Cùng điều kiện với `reconcile`: tiền mặt qua két và tiền nạp thêm, bỏ dòng két tự ghi lúc mở / chốt.
     const movements = await this.prisma.cashFlow.findMany({
       where: {
         tenantId,
         locationId: { in: [...new Set(sessions.map((s) => s.branchId))] },
         paymentMethod: PaymentMethod.CASH,
         fund: CashFlowFund.DRAWER,
-        cashDrawerSessionId: null,
+        OR: [
+          { cashDrawerSessionId: null },
+          {
+            cashDrawerSessionId: { in: sessions.map((s) => s.id) },
+            ...TOP_UP_WHERE,
+          },
+        ],
         createdAt: { gte: start, lt: end },
       },
       select: {
         locationId: true,
+        cashDrawerSessionId: true,
         createdAt: true,
         flowType: true,
         amount: true,
@@ -677,6 +741,7 @@ export class CashDrawerSessionService {
         at: row.createdAt,
         flowType: row.flowType,
         amount: Number(row.amount),
+        topUp: row.cashDrawerSessionId !== null,
       });
       byBranch.set(row.locationId, list);
     }
@@ -698,8 +763,11 @@ export class CashDrawerSessionService {
           })),
           movements: (byBranch.get(session.branchId) ?? []).filter(
             (m) =>
-              m.at.getTime() >= window.start.getTime() &&
-              m.at.getTime() < window.end.getTime(),
+              m.at.getTime() < window.end.getTime() &&
+              // Dòng chuyển quỹ ghi đúng lúc mở đã nằm trong tiền đầu ca, chỉ dòng sau đó là nạp thêm.
+              (m.topUp
+                ? m.at.getTime() > window.start.getTime()
+                : m.at.getTime() >= window.start.getTime()),
           ),
         }).segments,
       })),
@@ -788,9 +856,10 @@ export class CashDrawerSessionService {
     const now = new Date();
     return client.$queryRaw<SessionCashRow[]>`
       SELECT s.id AS "sessionId",
-             COALESCE(SUM(CASE WHEN c.flow_type = ${FlowType.INCOME} THEN c.amount ELSE 0 END), 0) AS "cashIn",
-             COALESCE(SUM(CASE WHEN c.flow_type <> ${FlowType.INCOME} THEN c.amount ELSE 0 END), 0) AS "cashOut",
-             COUNT(*)::int AS "movementCount"
+             COALESCE(SUM(c.amount) FILTER (WHERE c.cash_drawer_session_id IS NULL AND c.flow_type = ${FlowType.INCOME}), 0) AS "cashIn",
+             COALESCE(SUM(c.amount) FILTER (WHERE c.cash_drawer_session_id IS NULL AND c.flow_type <> ${FlowType.INCOME}), 0) AS "cashOut",
+             COALESCE(SUM(c.amount) FILTER (WHERE c.cash_drawer_session_id IS NOT NULL), 0) AS "topUp",
+             (COUNT(*) FILTER (WHERE c.cash_drawer_session_id IS NULL))::int AS "movementCount"
       FROM cash_drawer_sessions s
       JOIN cash_flows c
         ON c.tenant_id = s.tenant_id
@@ -798,8 +867,8 @@ export class CashDrawerSessionService {
        AND c.payment_method = ${PaymentMethod.CASH}
        -- Only cash that went through the drawer: remitted cash (fund OWNER) never did.
        AND c.fund = ${CashFlowFund.DRAWER}
-       -- Rows the drawer itself books on open / close are already in the counts.
-       AND c.cash_drawer_session_id IS NULL
+       -- Rows the drawer itself books on open / close are already in the counts; a mid-shift top-up is not.
+       AND (c.cash_drawer_session_id IS NULL OR ${topUpRowSql('c', 's')})
        AND c.created_at >= s.created_at
        AND c.created_at < COALESCE(s.closed_at, ${now})
       WHERE s.id IN (${Prisma.join(sessions.map((session) => session.id))})
@@ -818,6 +887,7 @@ export class CashDrawerSessionService {
         session.finalLogAmount === null ? null : Number(session.finalLogAmount),
       cashIn: Number(day?.cashIn ?? 0),
       cashOut: Number(day?.cashOut ?? 0),
+      topUp: Number(day?.topUp ?? 0),
     });
 
     return {
@@ -843,6 +913,7 @@ export class CashDrawerSessionService {
     rows: {
       variance: number | null;
       withdrawnAmount?: number | null;
+      topUp: number;
       overdue?: boolean;
     }[],
   ) {
@@ -863,6 +934,8 @@ export class CashDrawerSessionService {
       shortfallSessions: off.filter((row) => (row.variance ?? 0) < 0).length,
       // Chủ rút về từ các két trong kỳ.
       withdrawn: rows.reduce((sum, row) => sum + (row.withdrawnAmount ?? 0), 0),
+      // Chủ nạp thêm giữa ca trong kỳ.
+      topUp: rows.reduce((sum, row) => sum + row.topUp, 0),
       overdueSessions: rows.filter((row) => row.overdue === true).length,
     };
   }
@@ -994,6 +1067,63 @@ export class CashDrawerSessionService {
     });
 
     return this.toResponse(await this.findRow(user, id));
+  }
+
+  /**
+   * Chủ đưa thêm tiền vào két đang mở (2026-12-20): hết tiền lẻ để thối, hoặc két không đủ để hoàn tiền / trả NCC.
+   * Không lọc theo người giữ két: người được mở két nạp được cho mọi két của chi nhánh mình.
+   */
+  async topUp(user: AuthUser, id: string, dto: TopUpCashDrawerDto) {
+    const tenantId = this.tenantOf(user);
+    const session = await this.prisma.cashDrawerSession.findFirst({
+      where: { id, tenantId },
+      select: { id: true, branchId: true, branch: BRANCH_NAME_SELECT },
+    });
+    if (!session) {
+      throw new NotFoundException({
+        code: ErrorCode.CASH_DRAWER_NOT_FOUND,
+        message: 'Drawer session not found',
+      });
+    }
+    this.resolveBranch(user, session.branchId);
+    const { branchId } = session;
+
+    const balance = await this.prisma.$transaction(async (tx) => {
+      const drawer = await lockOpenDrawer(tx, tenantId, branchId);
+      if (drawer?.sessionId !== id) {
+        throw new ConflictException({
+          code: ErrorCode.CASH_DRAWER_CLOSED,
+          message: 'This drawer session is closed',
+        });
+      }
+      await bookTopUp(
+        tx,
+        { tenantId, branchId, sessionId: id, actorId: user.userId },
+        { amount: dto.amount, reason: dto.reason },
+      );
+      return drawer.balance + dto.amount;
+    });
+
+    // Sau commit, và notify() không ném lỗi: thông báo hỏng không làm mất lần nạp đã ghi.
+    const owners = (await this.notifications.tenantOwners(tenantId)).filter(
+      (ownerId) => ownerId !== user.userId,
+    );
+    if (owners.length > 0) {
+      await this.notifications.notify({
+        tenantId,
+        recipientIds: owners,
+        ...CashDrawerNotificationTemplates.toppedUp({
+          sessionId: id,
+          branchName: namedBranch(session.branch)?.name ?? 'chi nhánh',
+          actorName: user.displayName ?? user.phoneNumber ?? 'Nhân viên',
+          amount: dto.amount,
+          reason: dto.reason,
+        }),
+        referenceId: id,
+      });
+    }
+
+    return { sessionId: id, branchId, amount: dto.amount, balance };
   }
 
   /** Chốt két với tổng đã đếm. */
@@ -1141,6 +1271,7 @@ export class CashDrawerSessionService {
         finalAmount: dto.finalAmount,
         cashIn: Number(cash?.cashIn ?? 0),
         cashOut: Number(cash?.cashOut ?? 0),
+        topUp: Number(cash?.topUp ?? 0),
       }).expectedClosing;
 
       await bookClosing(

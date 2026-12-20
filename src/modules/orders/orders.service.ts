@@ -17,6 +17,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { assertDrawerCovers } from '../cash-drawer-sessions/drawer-balance';
 import { returnLineStock } from './order-line-units';
 import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -307,6 +308,14 @@ export class OrderService {
 
     let qrPayment: { expiresAt: Date | null; createdAt: Date } | null = null;
     const { order, crossings } = await this.prisma.$transaction(async (tx) => {
+      // Két không đủ tiền thối thì dừng ngay, trước khi trừ kho.
+      if (dto.paymentMethod === PaymentMethod.CASH) {
+        await assertDrawerCovers(tx, {
+          tenantId,
+          branchId: dto.branchId,
+          amount: change ?? 0,
+        });
+      }
       // Tìm khách vãng lai trong transaction: nếu tạo ngoài thì khi đơn lỗi, dòng khách đó sẽ còn lại.
       const customerId =
         dto.customerId ?? (await this.resolveWalkInCustomer(tx, tenantId));

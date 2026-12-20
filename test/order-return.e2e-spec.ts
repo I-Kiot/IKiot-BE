@@ -51,6 +51,7 @@ import { CashFlowCategory } from './../src/common/constants/cash-flow-category';
 import { OrderPaymentStatus } from './../src/common/constants/order-status';
 import { PaymentKind } from './../src/common/constants/payment-method';
 import { assertMoneyInvariants } from './helpers/money-invariants';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Kiểm hoàn hàng: GOOD vào tồn, DAMAGED thành lô hỏng (Postgres thật). */
 describe('/order-returns – OrderReturnService', () => {
@@ -335,6 +336,7 @@ describe('/order-returns – OrderReturnService', () => {
         },
       }),
     );
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   afterAll(async () => {
@@ -359,6 +361,7 @@ describe('/order-returns – OrderReturnService', () => {
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.warehouse.deleteMany({ where: { tenantId } });
     await prisma.location.updateMany({

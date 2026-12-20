@@ -7,6 +7,7 @@ import { AllExceptionsFilter } from './../src/common/filters/all-exceptions.filt
 import { PrismaService } from './../src/prisma/prisma.service';
 import { assertMoneyInvariants } from './helpers/money-invariants';
 import { businessDate } from '../src/modules/cash-drawer-sessions/business-date';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Kiểm toàn bộ hành trình đơn qua HTTP (Postgres thật); các test chạy theo thứ tự. */
 jest.setTimeout(120_000);
@@ -109,6 +110,7 @@ describe('F-1 order journey, end to end over HTTP', () => {
     });
     await prisma.fulfillment.deleteMany({ where: { tenantId: t } });
     await prisma.cashFlow.deleteMany({ where: { tenantId: t } });
+    await clearDrawers(prisma, t);
     await prisma.payment.deleteMany({
       where: { tenantId: t, refundOfPaymentId: { not: null } },
     });
@@ -491,6 +493,8 @@ describe('F-1 order journey, end to end over HTTP', () => {
   });
 
   it('takes back a damaged piece as a damaged lot where it shipped from', async () => {
+    // Hoàn tiền mặt lấy từ két chi nhánh nên két phải đang mở.
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
     const created = await http()
       .post('/order-returns')
       .set(auth())
