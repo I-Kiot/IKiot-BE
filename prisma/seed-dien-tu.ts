@@ -1104,8 +1104,10 @@ const ROLE_GRANTS: Record<string, Record<string, string>> = {
     schedules: 'read read_all readBR readWH',
     shipments: 'create deliver read update',
     stock_movement: 'approve cancel create read receive update',
+    stock_units: 'move read',
     suppliers: 'create delete read update',
     users: 'read',
+    warehouse_layout: 'read',
     warehouses: 'assign_manager create delete read update',
   },
   'Thủ kho': {
