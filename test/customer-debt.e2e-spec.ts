@@ -245,6 +245,7 @@ describe('Customer debt in delivery, counter pickup and returns', () => {
           useValue: {
             managersOfLocation: () => Promise.resolve([]),
             tenantOwners: () => Promise.resolve([ownerId]),
+            transactionRecipients: () => Promise.resolve([]),
             notify,
           },
         },

@@ -199,7 +199,9 @@ export class ManualOrderService {
       });
 
     await this.assertAssignee(tenantId, dto.assigneeId, dto.branchId);
-    if (dto.sellerId) await this.assertSeller(tenantId, dto.sellerId);
+    if (dto.sellerId) {
+      await this.assertSeller(tenantId, dto.sellerId, dto.branchId);
+    }
     if (dto.customerId)
       await this.orders.assertCustomerExists(tenantId, dto.customerId);
     if (dto.paymentTerms === PaymentTerms.CREDIT)
@@ -520,8 +522,8 @@ export class ManualOrderService {
   }
 
   /** Kiểm nhân viên bán hàng; quy tắc ở `order-seller.ts`, dùng chung với quầy. */
-  assertSeller(tenantId: string, sellerId: string) {
-    return assertSeller(this.prisma, tenantId, sellerId);
+  assertSeller(tenantId: string, sellerId: string, placeId: string) {
+    return assertSeller(this.prisma, tenantId, sellerId, placeId);
   }
 
   /** Danh sách người nhận được đơn tại nơi bán này. */

@@ -2,13 +2,42 @@ import type { NotificationContent } from '../notification-content.type';
 
 const link = (requestId: string) => `/stock-movements/${requestId}`;
 
-export const StockMovementNotificationTemplates = {
-  created: (requestId: string, movementType: string): NotificationContent => ({
-    type: 'STOCK_MOVEMENT_CREATED',
+/** Tiêu đề và nội dung báo phiếu mới, theo loại phiếu: người đọc cần biết phải làm gì tiếp. */
+const CREATED_TEXT: Record<string, { title: string; description: string }> = {
+  IMPORT: {
+    title: 'Phiếu nhập hàng mới',
+    description: 'Có phiếu nhập hàng mới, chờ bạn nhận hàng khi hàng đến.',
+  },
+  EXPORT: {
     title: 'Phiếu chuyển kho mới',
-    description: `Có phiếu ${movementType} mới cần bạn xử lý.`,
-    link: link(requestId),
-  }),
+    description: 'Có phiếu chuyển kho mới, chờ bạn chuẩn bị và gửi hàng.',
+  },
+  RETURN: {
+    title: 'Phiếu trả hàng mới',
+    description: 'Có phiếu trả hàng mới, chờ bạn xử lý.',
+  },
+  ADJUST: {
+    title: 'Phiếu kiểm kê mới',
+    description: 'Có phiếu kiểm kê mới, chờ bạn duyệt.',
+  },
+};
+
+/** Dùng khi gặp loại phiếu chưa khai báo ở trên. */
+const CREATED_FALLBACK_TEXT = {
+  title: 'Phiếu kho mới',
+  description: 'Có phiếu kho mới, chờ bạn xử lý.',
+};
+
+export const StockMovementNotificationTemplates = {
+  created: (requestId: string, movementType: string): NotificationContent => {
+    const text = CREATED_TEXT[movementType] ?? CREATED_FALLBACK_TEXT;
+    return {
+      type: 'STOCK_MOVEMENT_CREATED',
+      title: text.title,
+      description: text.description,
+      link: link(requestId),
+    };
+  },
 
   /** Do bên nhận gửi: bên nguồn đang được yêu cầu hàng, không phải được báo về một chuyến đã thống nhất. */
   requested: (requestId: string): NotificationContent => ({

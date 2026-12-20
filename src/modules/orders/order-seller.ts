@@ -7,14 +7,20 @@ import type { Prisma } from '../../../generated/prisma/client';
 type UserReader = Pick<Prisma.TransactionClient, 'user'>;
 
 /**
- * Ai được ghi là nhân viên bán hàng của đơn: tài khoản còn hoạt động của shop (chủ shop hoặc nhân viên),
- * không ràng buộc nơi làm việc. Một định nghĩa cho cả danh sách chọn và lần kiểm khi ghi, của đơn tay lẫn quầy.
+ * Ai được ghi là nhân viên bán hàng của đơn: chủ shop, hoặc nhân viên đang làm tại nơi bán; tài khoản còn hoạt động.
+ * Một định nghĩa cho cả danh sách chọn và lần kiểm khi ghi, của đơn tay, đơn nhập Excel lẫn quầy.
  */
-export function sellerWhere(tenantId: string): Prisma.UserWhereInput {
+export function sellerWhere(
+  tenantId: string,
+  placeId: string,
+): Prisma.UserWhereInput {
   return {
     tenantId,
     status: UserStatus.ACTIVE,
-    systemRole: { in: [SystemRole.TENANT_OWNER, SystemRole.STAFF] },
+    OR: [
+      { systemRole: SystemRole.TENANT_OWNER },
+      { systemRole: SystemRole.STAFF, locationId: placeId },
+    ],
   };
 }
 
@@ -22,15 +28,17 @@ export async function assertSeller(
   db: UserReader,
   tenantId: string,
   sellerId: string,
+  placeId: string,
 ): Promise<void> {
   const seller = await db.user.findFirst({
-    where: { ...sellerWhere(tenantId), id: sellerId },
+    where: { ...sellerWhere(tenantId, placeId), id: sellerId },
     select: { id: true },
   });
   if (!seller) {
     throw new BadRequestException({
       code: ErrorCode.ORDER_SELLER_INVALID,
-      message: 'The sales person is not an active account of this shop',
+      message:
+        'The sales person must be the owner or active staff of the selling place',
     });
   }
 }
@@ -39,9 +47,13 @@ export async function assertSeller(
  * Danh sách nhân viên bán hàng, chỉ tên: thu ngân không có `users:read` vẫn chọn được người bán,
  * và không lộ hồ sơ nhân sự (cùng lý do với `cash-drawer-sessions/eligible-staff`).
  */
-export async function listSellers(db: UserReader, tenantId: string) {
+export async function listSellers(
+  db: UserReader,
+  tenantId: string,
+  placeId: string,
+) {
   const rows = await db.user.findMany({
-    where: sellerWhere(tenantId),
+    where: sellerWhere(tenantId, placeId),
     select: {
       id: true,
       phoneNumber: true,

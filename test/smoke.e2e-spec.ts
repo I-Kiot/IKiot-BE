@@ -911,6 +911,12 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     expect(created.body.data.status).toBe('PENDING');
 
     await http()
+      .patch(`/stock-movements/${created.body.data.id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
+
+    await http()
       .patch(`/stock-movements/${created.body.data.id}/receive`)
       .set(auth())
       .send({ details: [{ productItemId: itemBId, receivedQuantity: 60 }] })
@@ -1069,6 +1075,11 @@ describe('smoke: products / inventory / staff / stock movements', () => {
       })
       .expect(201);
     const id = created.body.data.id as string;
+    await http()
+      .patch(`/stock-movements/${id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
     const receive = () =>
       http()
         .patch(`/stock-movements/${id}/receive`)

@@ -64,6 +64,11 @@ describe('/order-returns – OrderReturnService', () => {
   let fulfillments: FulfillmentService;
   let inventory: InventoryService;
 
+  const notify = jest.fn();
+  const transactionRecipients = jest.fn(() =>
+    Promise.resolve([ownerId, staffId]),
+  );
+
   const tenantId = randomUUID();
   const ownerId = randomUUID();
   const staffId = randomUUID();
@@ -243,7 +248,8 @@ describe('/order-returns – OrderReturnService', () => {
           provide: NotificationService,
           useValue: {
             managersOfLocation: () => Promise.resolve([]),
-            notify: jest.fn(),
+            transactionRecipients,
+            notify,
           },
         },
         { provide: RealtimeGateway, useValue: {} },
@@ -544,6 +550,39 @@ describe('/order-returns – OrderReturnService', () => {
     await open(orderId, lineId, 2);
     await expect(open(orderId, lineId, 1)).rejects.toMatchObject({
       response: { code: ErrorCode.ORDER_RETURN_QTY_EXCEEDS },
+    });
+  });
+
+  it('tells the branch about a new return, except whoever opened it', async () => {
+    const { orderId, lineId } = await shippedOrder(1);
+    notify.mockClear();
+    const created = await open(orderId, lineId, 1);
+
+    expect(transactionRecipients).toHaveBeenLastCalledWith({
+      tenantId,
+      resource: 'returns',
+      actions: ['create', 'read', 'inspect', 'cancel'],
+      locationIds: [branchId],
+    });
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'ORDER_RETURN_CREATED',
+        recipientIds: [staffId],
+        referenceId: created.id,
+      }),
+    );
+  });
+
+  it('lets only one of two simultaneous returns take the same unit', async () => {
+    const { orderId, lineId } = await shippedOrder(1);
+    const results = await Promise.allSettled([
+      open(orderId, lineId, 1),
+      open(orderId, lineId, 1),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+      reason: { response: { code: ErrorCode.ORDER_RETURN_QTY_EXCEEDS } },
     });
   });
 
