@@ -103,7 +103,7 @@ describe('Shortage alerts from order writes – OrderShortageAlerts', () => {
         {
           provide: NotificationService,
           useValue: {
-            managersOfLocation: () => Promise.resolve([managerId]),
+            transactionRecipients: () => Promise.resolve([managerId]),
             notify,
           },
         },

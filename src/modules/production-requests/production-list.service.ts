@@ -200,7 +200,7 @@ export class ProductionListService {
     return new Map(entries.map((row) => [row.key, row.shortQuantity]));
   }
 
-  /** Báo quản lý địa điểm về dòng vừa thành thiếu, không ném lỗi. */
+  /** Báo người lo yêu cầu sản xuất tại địa điểm về dòng vừa thành thiếu, không ném lỗi. */
   async notifyNewShortages(
     tenantId: string,
     pairs: StockPair[],
@@ -216,17 +216,23 @@ export class ProductionListService {
       if (crossed.length === 0) return;
 
       const rows = await this.decorate(tenantId, crossed);
-      const managers = new Map<string | null, string[]>();
+      const recipientsByLocation = new Map<string | null, string[]>();
       for (const locationId of new Set(
         rows.map((row) => row.location?.id ?? null),
       )) {
-        managers.set(
+        recipientsByLocation.set(
           locationId,
-          await this.notifications.managersOfLocation({ tenantId, locationId }),
+          await this.notifications.transactionRecipients({
+            tenantId,
+            resource: 'production_requests',
+            actions: ['read'],
+            locationIds: [locationId],
+          }),
         );
       }
       for (const row of rows) {
-        const recipients = managers.get(row.location?.id ?? null) ?? [];
+        const recipients =
+          recipientsByLocation.get(row.location?.id ?? null) ?? [];
         await this.notifications.notify({
           tenantId,
           recipientIds: recipients.filter((id) => id !== actorId),

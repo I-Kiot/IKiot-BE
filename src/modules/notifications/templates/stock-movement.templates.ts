@@ -30,7 +30,8 @@ export const StockMovementNotificationTemplates = {
   received: (requestId: string): NotificationContent => ({
     type: 'STOCK_MOVEMENT_RECEIVED',
     title: 'Phiếu chuyển kho đã được nhận',
-    description: 'Bên nhận đã xác nhận nhận hàng cho phiếu bạn tạo.',
+    description:
+      'Bên nhận đã xác nhận nhận hàng cho một phiếu liên quan đến bạn.',
     link: link(requestId),
   }),
 

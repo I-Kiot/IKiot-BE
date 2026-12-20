@@ -381,13 +381,13 @@ export class ProductionDeliveryService {
     }
 
     // Sau commit: địa điểm phải đếm được hàng trước khi nó thành tồn kho.
-    const managers = await this.notifications.managersOfLocation({
+    const receivers = await this.deliveryReceivers(
       tenantId,
-      locationId: request.locationId,
-    });
+      request.locationId,
+    );
     await this.notifications.notify({
       tenantId,
-      recipientIds: [...managers, request.createdBy?.id].filter(
+      recipientIds: [...receivers, request.createdBy?.id].filter(
         (id): id is string => !!id && id !== user.userId,
       ),
       referenceId: requestId,
@@ -551,10 +551,7 @@ export class ProductionDeliveryService {
 
     const request = delivery.productionRequest;
     const recipients = byWorkshop
-      ? await this.notifications.managersOfLocation({
-          tenantId,
-          locationId: request.locationId,
-        })
+      ? await this.deliveryReceivers(tenantId, request.locationId)
       : [
           ...(await this.requests.workshopStaffOf(
             tenantId,
@@ -595,14 +592,32 @@ export class ProductionDeliveryService {
     );
   }
 
+  /** Người nhận tin về phiếu giao của xưởng: những ai nhận được hàng tại nơi đó. */
+  private deliveryReceivers(
+    tenantId: string,
+    locationId: string,
+  ): Promise<string[]> {
+    return this.notifications.transactionRecipients({
+      tenantId,
+      resource: 'production',
+      actions: ['receive'],
+      locationIds: [locationId],
+    });
+  }
+
   /** Báo shop khi xưởng nhận làm hoặc huỷ YCSX. */
   private async notifyShop(
     user: AuthUser,
     request: RequestRow,
     content: NotificationContent,
   ): Promise<void> {
-    const owners = await this.notifications.tenantOwners(request.tenantId);
-    const recipients = [request.createdBy?.id, ...owners].filter(
+    const shopStaff = await this.notifications.transactionRecipients({
+      tenantId: request.tenantId,
+      resource: 'production_requests',
+      actions: ['read'],
+      locationIds: [request.locationId],
+    });
+    const recipients = [request.createdBy?.id, ...shopStaff].filter(
       (rid): rid is string => !!rid && rid !== user.userId,
     );
     await this.notifications.notify({
