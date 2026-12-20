@@ -267,6 +267,7 @@ describe('Counter sale – negotiated unit price', () => {
             phoneNumber: `pos-pricing-${id}`,
             systemRole: SystemRole.STAFF,
             status,
+            locationId: branchId,
             profileFirstName: id === staffId ? 'Bình' : 'Cũ',
           },
         });
@@ -302,8 +303,8 @@ describe('Counter sale – negotiated unit price', () => {
       expect(await orderCount()).toBe(before);
     });
 
-    it('lists active accounts by name only', async () => {
-      const sellers = await orders.listSellers(tenantId);
+    it('lists the owner and active staff of the branch by name only', async () => {
+      const sellers = await orders.listSellers(tenantId, branchId);
       const ids = sellers.map((seller) => seller.id);
       expect(ids).toEqual(expect.arrayContaining([userId, staffId]));
       expect(ids).not.toContain(leftId);

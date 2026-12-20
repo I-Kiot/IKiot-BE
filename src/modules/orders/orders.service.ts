@@ -250,8 +250,8 @@ export class OrderService {
   }
 
   /** Người chọn được làm nhân viên bán hàng, chỉ tên (`GET /orders/sellers`). */
-  listSellers(tenantId: string) {
-    return listSellers(this.prisma, tenantId);
+  listSellers(tenantId: string, branchId: string) {
+    return listSellers(this.prisma, tenantId, branchId);
   }
 
   /** Bán tại quầy: thu tiền và trừ kho ngay. */
@@ -265,7 +265,9 @@ export class OrderService {
 
     if (dto.customerId)
       await this.assertCustomerExists(tenantId, dto.customerId);
-    if (dto.sellerId) await assertSeller(this.prisma, tenantId, dto.sellerId);
+    if (dto.sellerId) {
+      await assertSeller(this.prisma, tenantId, dto.sellerId, dto.branchId);
+    }
     const isSepay = dto.paymentMethod === PaymentMethod.SEPAY;
     const banking = isSepay
       ? await requireTenantBanking(this.prisma, tenantId)

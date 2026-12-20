@@ -254,11 +254,14 @@ export class OrderController {
   }
 
   /** Chi nhánh và kho mà đơn lấy hàng được, cho ô "Nguồn hàng" khi tạo / sửa đơn. Khai báo trên `:id`. */
-  /** Người chọn được làm nhân viên bán hàng (quầy và form tạo đơn), chỉ tên. Khai báo trên `:id`. */
+  /** Chủ shop và nhân viên của nơi bán, chỉ tên: ô người bán và người phụ trách. Khai báo trên `:id`. */
   @Permissions('orders', 'create')
   @Get('sellers')
-  sellers(@CurrentUser() user: AuthUser) {
-    return this.service.listSellers(requireTenantId(user));
+  sellers(
+    @CurrentUser() user: AuthUser,
+    @Query('branchId', ParseUUIDPipe) branchId: string,
+  ) {
+    return this.service.listSellers(requireTenantId(user), branchId);
   }
 
   @Permissions('orders', 'create', 'update')

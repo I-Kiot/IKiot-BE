@@ -310,7 +310,7 @@ describe('POST /orders – ManualOrderService.create', () => {
         .sellerId,
     ).toBe(ownerId);
 
-    // nhân viên bán hàng không phải làm việc tại nơi bán
+    // staffId đang làm tại nơi bán
     const picked = await create(base({ sellerId: staffId }));
     expect(
       (await prisma.order.findUniqueOrThrow({ where: { id: picked.id } }))
@@ -330,6 +330,24 @@ describe('POST /orders – ManualOrderService.create', () => {
         response: { code: ErrorCode.ORDER_SELLER_INVALID },
       });
       expect(await orderCount()).toBe(before);
+    }
+
+    // Nhân viên của nơi khác không được ghi là người bán.
+    await prisma.user.update({
+      where: { id: staffId },
+      data: { locationId: otherBranchId },
+    });
+    try {
+      await expect(
+        create(base({ sellerId: staffId, assigneeId: ownerId })),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.ORDER_SELLER_INVALID },
+      });
+    } finally {
+      await prisma.user.update({
+        where: { id: staffId },
+        data: { locationId: branchId },
+      });
     }
   });
 
