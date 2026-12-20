@@ -433,7 +433,8 @@ const CATALOG: Record<
   },
 };
 
-async function main() {
+/** Ghi dữ liệu nền (quyền, admin, gói); seed shop mẫu gọi lại hàm này. */
+export async function seedBase() {
   const rows = Object.entries(CATALOG).flatMap(
     ([resource, { actions, label, descriptions }]) =>
       actions.map((action) => ({
@@ -462,12 +463,15 @@ async function main() {
   await seedPlans();
 }
 
-main()
-  .then(async () => {
-    await prisma.$disconnect();
-  })
-  .catch(async (e) => {
-    console.error(e);
-    await prisma.$disconnect();
-    process.exit(1);
-  });
+// Chỉ tự chạy khi gọi thẳng file này; được import thì người gọi tự quyết.
+if (require.main === module) {
+  seedBase()
+    .then(async () => {
+      await prisma.$disconnect();
+    })
+    .catch(async (e) => {
+      console.error(e);
+      await prisma.$disconnect();
+      process.exit(1);
+    });
+}
