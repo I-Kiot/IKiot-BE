@@ -99,4 +99,22 @@ describe('Deleting a location – LocationService', () => {
     });
     await warehouses.remove(tenantId, w.id);
   });
+
+  it('marks the name of a deleted branch and strips it again on restore', async () => {
+    const b = await branches.create(tenantId, {
+      name: 'CN Cần Thơ',
+      phoneNumber: phone,
+    });
+    await branches.remove(tenantId, b.id);
+    const gone = await prisma.location.findUniqueOrThrow({
+      where: { id: b.id },
+    });
+    expect(gone.name).toBe('CN Cần Thơ (đã xoá)');
+
+    const back = await branches.update(tenantId, b.id, {
+      status: LocationStatus.ACTIVE,
+    });
+    expect(back.name).toBe('CN Cần Thơ');
+    expect(back.status).toBe(LocationStatus.ACTIVE);
+  });
 });

@@ -1626,3 +1626,5 @@ Không đổi database. `POST /order-returns/:id/inspect` đã nhận `items[].s
 - FE: `locationBlockersMessage` (`lib/api/error-codes.ts`) dựng câu "Chưa thể xoá ... vì vẫn còn: ...", dùng ở `settings/page.tsx` (chi nhánh, kho) và `use-branch-switcher.ts`.
 - **Chưa chạy**: e2e `test/location-delete.e2e-spec.ts` (mới viết), unit test, thử trên UI. `tsc`, eslint và `check-permissions` sạch cả hai repo.
 - Chưa làm: khôi phục chi nhánh/kho đã xoá (hiện chỉ có đường vòng `PATCH status: ACTIVE`).
+
+- **Cập nhật cùng ngày - tên nơi đã xoá**: `remove` đổi tên thành `"<tên> (đã xoá)"` (`markDeletedName`, `location-status.ts`) nên đơn, hoá đơn, phiếu giao, phiếu kho, báo cáo, thông báo lấy tên qua quan hệ đều tự hiện hậu tố, không phải sửa từng chỗ. Đặt lại ACTIVE/INACTIVE qua `PATCH` bỏ hậu tố và kiểm tên còn trống (`LOCATION_NAME_TAKEN` nếu đã có nơi khác dùng). Migration `20261220100000_deleted_location_name_suffix` gắn hậu tố cho các nơi đã xoá từ trước. Tên gốc vẫn còn trong audit log. **Chưa chạy**: migration và e2e.
