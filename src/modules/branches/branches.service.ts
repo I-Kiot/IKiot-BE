@@ -13,8 +13,8 @@ const BRANCH_CONFIG: LocationConfig = {
     notFound: 'Branch not found',
     alreadyDeleted: 'This branch has already been deleted',
     quotaLabel: 'branches',
-    staffStillAttached: (count) =>
-      `Cannot delete this branch while ${count} employee(s) are still posted to it. Move them to another branch first.`,
+    hasDependents: (blockers) =>
+      `Cannot delete this branch while it still has related data: ${blockers.map((b) => `${b.count} ${b.key}`).join(', ')}.`,
     staffNotEligible: 'The appointee must be an active employee of this shop',
     staffPostedElsewhere:
       'This employee is posted somewhere else. Move them to this branch before appointing them.',
