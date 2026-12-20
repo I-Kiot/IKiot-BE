@@ -1628,3 +1628,14 @@ Không đổi database. `POST /order-returns/:id/inspect` đã nhận `items[].s
 - Chưa làm: khôi phục chi nhánh/kho đã xoá (hiện chỉ có đường vòng `PATCH status: ACTIVE`).
 
 - **Cập nhật cùng ngày - tên nơi đã xoá**: `remove` đổi tên thành `"<tên> (đã xoá)"` (`markDeletedName`, `location-status.ts`) nên đơn, hoá đơn, phiếu giao, phiếu kho, báo cáo, thông báo lấy tên qua quan hệ đều tự hiện hậu tố, không phải sửa từng chỗ. Đặt lại ACTIVE/INACTIVE qua `PATCH` bỏ hậu tố và kiểm tên còn trống (`LOCATION_NAME_TAKEN` nếu đã có nơi khác dùng). Migration `20261220100000_deleted_location_name_suffix` gắn hậu tố cho các nơi đã xoá từ trước. Tên gốc vẫn còn trong audit log. **Chưa chạy**: migration và e2e.
+
+## 2026-12-20 - Két không chi quá số tiền đang có, và nạp thêm tiền vào két
+
+**Không đổi database, không thêm quyền.** Trước đây tiền thối, hoàn tiền mặt và trả NCC từ két không kiểm số dư: két mở 500k chi 700k vẫn ghi, số sổ âm, chốt đếm 0đ thì phần chi lố bị ghi thành "thừa két" 200k.
+
+- **Chặn** (`cash-drawer-sessions/drawer-balance.ts`): mọi khoản chi tiền mặt từ két khoá phiên đang mở rồi so số dư (lần đếm gần nhất + thu − chi + nạp thêm kể từ đó). Chưa mở két: 409 `CASH_DRAWER_NONE_OPEN`; thiếu: 409 `CASH_DRAWER_INSUFFICIENT` kèm `balance`, `required`, `shortfall`. Két của kho: 400 `CASH_DRAWER_LOCATION_INVALID`. Tiền thối phải có sẵn trong két trước khi nhận tiền khách.
+- **Nạp thêm**: `POST /cash-drawer-sessions/:id/top-up { amount, reason }`, quyền `cash_drawers:open`. Ghi cặp chuyển quỹ Chủ → Két, không tính doanh thu; báo cho các chủ shop khác. Đối soát, lịch sử két và Excel có thêm "Nạp thêm".
+- **FE**: hộp dùng chung `components/cash-drawer/use-drawer-shortage.tsx` hiện còn / cần / thiếu, nút "Nạp và thanh toán" nạp xong làm lại ngay việc vừa bị chặn; người không có quyền thì được báo nhờ người mở két. Gắn ở quầy, thu tiền mặt thay QR, huỷ đơn, hoàn tiền dư, tiền treo, kiểm hàng trả, giao thất bại, trả nợ NCC (chỉ còn chọn két chi nhánh). Trang két có "Tiền hiện có trong két", "Nạp thêm tiền" và lần nạp trong lịch sử; nhận ca gửi số tiền đang có thay vì số lúc bàn giao.
+- **Đã kiểm**: e2e `cash-drawer-balance` mới (8 ca, gồm hai khoản chi cùng lúc) và mọi bộ e2e có chi tiền mặt; trên trình duyệt: quầy khi chưa mở két / thiếu tiền / nạp rồi bán, trả NCC, thu ngân không có quyền nạp. Trượt sẵn trên `dev`, không do thay đổi này: e2e `warehouse-layout`, `excel-export`, `workshop-accept`, unit `product-import.parser` (dịch vụ bật serial).
+- **Chưa thử trên trình duyệt**: các hộp hoàn tiền của đơn, thu tiền mặt thay QR, nhận ca với số mới.
+- **Giữ nguyên**: phiên cũ đã ghi sai không sửa lại; bán thu đúng tiền khi chưa mở két vẫn được và không thuộc phiên nào.

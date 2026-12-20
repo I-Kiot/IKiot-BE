@@ -10,6 +10,7 @@ import { SystemRole } from './../src/common/constants/system-role';
 import { ErrorCode } from './../src/common/errors/error-codes';
 import type { AuthUser } from './../src/common/types/auth-user.type';
 import type { CreatePosOrderDto } from './../src/modules/orders/dto/order.dto';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /**
  * Giá thoả thuận ở quầy (2026-12-14): `items[].unitPrice` được lưu và tính tiền như đơn tay.
@@ -138,6 +139,7 @@ describe('Counter sale – negotiated unit price', () => {
       details: [{ productItemId: lampId, receivedQuantity: 50 }],
     });
     await movements.approveAdjust(owner, created.id);
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId });
   });
 
   afterAll(async () => {
@@ -169,6 +171,7 @@ describe('Counter sale – negotiated unit price', () => {
     await prisma.comboComponent.deleteMany({ where: { comboItem: where } });
     await prisma.productItem.deleteMany({ where });
     await prisma.product.deleteMany({ where });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where });
     await prisma.location.deleteMany({ where });
     await prisma.user.deleteMany({ where });

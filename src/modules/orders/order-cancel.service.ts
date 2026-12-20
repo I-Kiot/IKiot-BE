@@ -15,7 +15,11 @@ import {
   OrderItemStatus,
   OrderStatus,
 } from '../../common/constants/order-status';
-import { recordRefundPayment, resolveRefund } from './order-refund';
+import {
+  assertRefundCovered,
+  recordRefundPayment,
+  resolveRefund,
+} from './order-refund';
 import { lockOrder } from './order-lock';
 import { postOtherIncome } from './sales-journal';
 import { SalesJournalSource } from '../../common/constants/sales-journal';
@@ -137,6 +141,10 @@ export class OrderCancelService {
         dto.refundAmount,
         dto.refundMethod,
       );
+      // Khoá két trước khi đụng tồn kho, xem `assertDrawerCovers`.
+      if (refund) {
+        await assertRefundCovered(tx, order, refund.amount, refund.method);
+      }
       // Chiếm đơn theo trạng thái vừa đọc để tránh chạy đua.
       const claimed = await tx.order.updateMany({
         where: {

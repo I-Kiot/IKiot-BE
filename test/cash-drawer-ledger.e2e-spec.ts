@@ -6,6 +6,7 @@ import { PrismaService } from './../src/prisma/prisma.service';
 import { SubscriptionService } from './../src/modules/subscriptions/subscriptions.service';
 import { BranchService } from './../src/modules/branches/branches.service';
 import { CashDrawerSessionService } from './../src/modules/cash-drawer-sessions/cash-drawer-sessions.service';
+import { NotificationService } from './../src/modules/notifications/notifications.service';
 import { StatsService } from './../src/modules/stats/stats.service';
 import { CashflowQueryDto } from './../src/modules/stats/dto/stats-query.dto';
 import { QueryCashVarianceDto } from './../src/modules/cash-drawer-sessions/dto/cash-drawer.dto';
@@ -92,6 +93,13 @@ describe('Cash drawer books the fund ledger on open / close', () => {
       providers: [
         BranchService,
         CashDrawerSessionService,
+        {
+          provide: NotificationService,
+          useValue: {
+            tenantOwners: () => Promise.resolve([]),
+            notify: () => Promise.resolve(),
+          },
+        },
         StatsService,
         {
           provide: SubscriptionService,

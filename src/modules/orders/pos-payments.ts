@@ -6,6 +6,7 @@ import {
   PaymentRecordStatus,
 } from '../../common/constants/payment-method';
 import { toDong } from '../../common/utils/money';
+import { assertDrawerCovers } from '../cash-drawer-sessions/drawer-balance';
 import { writePaymentCashFlow } from './order-cash-flow';
 import { newQrExpiresAt } from './sepay-qr';
 import { syncOrderPaymentStatus } from './payment-status';
@@ -44,6 +45,12 @@ export async function recordPosPayments(
       ? Math.max(0, toDong(input.customerPay) - amountDue)
       : 0;
   const received = amountDue + change;
+  // Tiền thối phải có sẵn trong két TRƯỚC khi nhận tiền của khách: tờ khách vừa đưa không tự đổi ra tiền lẻ được.
+  await assertDrawerCovers(tx, {
+    tenantId: order.tenantId,
+    branchId: order.branchId,
+    amount: change,
+  });
   // Đơn 0đ không có khoản nào.
   if (received <= 0) {
     await syncOrderPaymentStatus(tx, order.id);

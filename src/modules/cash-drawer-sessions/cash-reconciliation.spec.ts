@@ -318,6 +318,7 @@ describe('summarizeVariance', () => {
       finalAmount: 1_450_000,
       cashIn: 1_000_000,
       cashOut: 50_000,
+      topUp: 0,
     });
 
     expect(summary).toEqual({
@@ -325,6 +326,7 @@ describe('summarizeVariance', () => {
       cashIn: detail.cashIn,
       cashOut: detail.cashOut,
       netCash: detail.netCash,
+      topUp: detail.topUp,
       expectedClosing: detail.expectedClosing,
       countedClosing: detail.countedClosing,
       variance: detail.variance,
@@ -338,11 +340,62 @@ describe('summarizeVariance', () => {
         finalAmount: null,
         cashIn: 1_000_000,
         cashOut: 0,
+        topUp: 0,
       }),
     ).toMatchObject({
       countedClosing: null,
       variance: null,
       expectedClosing: 1_500_000,
     });
+  });
+});
+
+describe('owner top-ups', () => {
+  const topUp = (at: string, amount: number) => ({
+    ...sale(at, amount),
+    topUp: true,
+  });
+
+  it('raises what the drawer should hold without counting as takings', () => {
+    const result = run({
+      finalAmount: 1_300_000,
+      shiftLogs: [
+        start('01:00', 'anh', 500_000),
+        end('09:00', 'anh', 1_300_000),
+      ],
+      movements: [
+        sale('02:00', 1_000_000),
+        topUp('03:00', 200_000),
+        payout('04:00', 400_000),
+      ],
+    });
+    expect(result).toMatchObject({
+      cashIn: 1_000_000,
+      cashOut: 400_000,
+      topUp: 200_000,
+      expectedClosing: 1_300_000,
+      variance: 0,
+      currentBalance: null,
+      movementCount: 2,
+    });
+    expect(result.segments.map((s) => [s.kind, s.topUp, s.variance])).toEqual([
+      ['OPENING', 0, 0],
+      ['SHIFT', 200_000, 0],
+      ['CLOSING', 0, 0],
+    ]);
+  });
+
+  it('reads the current balance from the latest count, not from the opening amount', () => {
+    const result = run({
+      finalAmount: null,
+      // Người trước trả thiếu 50k: người sau chỉ nhận 450k.
+      shiftLogs: [
+        start('01:00', 'anh', 500_000),
+        end('05:00', 'anh', 450_000),
+        start('05:01', 'binh', 450_000),
+      ],
+      movements: [payout('06:00', 100_000), topUp('07:00', 30_000)],
+    });
+    expect(result.currentBalance).toBe(380_000);
   });
 });

@@ -18,6 +18,7 @@ import {
 } from '../customers/customer-debt.service';
 import { PaymentTerms } from '../../common/constants/customer-debt';
 import { recordRefund, refundSuggestionOf } from '../orders/order-refund';
+import { lockOpenDrawer } from '../cash-drawer-sessions/drawer-balance';
 import { derivePaymentStatus, paymentRowsOf } from '../orders/payment-status';
 import { netLineValues } from '../orders/sales-math';
 import { sliceValue, toDong } from '../../common/utils/money';
@@ -769,6 +770,11 @@ export class OrderReturnService {
     await this.prisma.$transaction(async (tx) => {
       // Khoá đơn trước khi kiểm hàng.
       await lockOrder(tx, tenantId, orderReturn.order.id);
+      // Khoá két trước khi đụng tồn kho (xem `assertDrawerCovers`). Chỉ khoá: hoàn vượt mức phải báo trước thiếu két,
+      // nên số dư do `recordRefund` kiểm sau khi biết trần hoàn; thiếu thì cả giao dịch được huỷ.
+      if (dto.refund?.method === 'CASH' && dto.refund.amount > 0) {
+        await lockOpenDrawer(tx, tenantId, orderReturn.order.branchId);
+      }
       const held = await this.heldMoney(tx, orderReturn.order.id);
       const credit = await tx.order.findUniqueOrThrow({
         where: { id: orderReturn.order.id },
