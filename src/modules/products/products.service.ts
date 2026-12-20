@@ -404,13 +404,16 @@ export class ProductService {
     return paginate(data, total, query.page, query.limit);
   }
 
-  /** Tìm sản phẩm cho POS, kèm phiên bản. */
+  /** Tìm sản phẩm theo tên, tên phiên bản, hoặc phần đầu của mã / SKU / barcode; kèm mọi phiên bản. */
   async search(tenantId: string, query: SearchProductDto) {
     const where = this.buildProductWhere(tenantId, query);
     if (query.q) {
       const prefix = { startsWith: query.q, mode: 'insensitive' } as const;
+      const contains = { contains: query.q, mode: 'insensitive' } as const;
       where.OR = [
-        { name: { contains: query.q, mode: 'insensitive' } },
+        { name: contains },
+        // Ô tìm hàng của phiếu kho hiển thị tên phiên bản, nên gõ đúng tên đó phải ra.
+        { productItems: { some: { productName: contains } } },
         {
           productItems: {
             some: {
