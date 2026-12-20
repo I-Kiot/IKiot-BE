@@ -6,6 +6,7 @@ import { OrderModule } from '../orders/orders.module';
 import { StockUnitsModule } from '../stock-units/stock-units.module';
 import { InvoiceModule } from '../invoices/invoices.module';
 import { CustomerModule } from '../customers/customers.module';
+import { NotificationModule } from '../notifications/notifications.module';
 
 @Module({
   // InventoryModule cho `returnDrawn`; OrderModule cho phạm vi chi nhánh mà mọi đọc phía đơn dùng chung.
@@ -15,6 +16,7 @@ import { CustomerModule } from '../customers/customers.module';
     InvoiceModule,
     StockUnitsModule,
     CustomerModule,
+    NotificationModule,
   ],
   controllers: [OrderReturnController],
   providers: [OrderReturnService],

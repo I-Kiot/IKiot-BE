@@ -28,6 +28,8 @@ import { returnLineStock } from '../orders/order-line-units';
 import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { InventoryService } from '../inventories/inventories.service';
 import { OrderService } from '../orders/orders.service';
+import { NotificationService } from '../notifications/notifications.service';
+import { OrderReturnNotificationTemplates } from '../notifications/templates/order-return.templates';
 import { canTransition } from '../orders/order-status';
 import {
   ConfirmFailedDeliveryDto,
@@ -181,6 +183,7 @@ export class OrderReturnService {
     private readonly invoices: InvoiceService,
     private readonly units: StockUnitLedger,
     private readonly customerDebt: CustomerDebtService,
+    private readonly notifications: NotificationService,
   ) {}
 
   async findAll(user: AuthUser, tenantId: string, query: QueryOrderReturnDto) {
@@ -390,19 +393,6 @@ export class OrderReturnService {
   ) {
     const order = await this.prisma.order.findFirst({
       where: { id: dto.orderId, tenantId },
-      include: {
-        items: {
-          select: {
-            id: true,
-            status: true,
-            lineType: true,
-            quantity: true,
-            returnedQuantity: true,
-            sku: true,
-            productName: true,
-          },
-        },
-      },
     });
     if (!order)
       throw new NotFoundException({
@@ -453,42 +443,11 @@ export class OrderReturnService {
         });
     }
 
-    // Số lượng mà các đơn hoàn đang mở của đơn này đã giữ: hai nhân viên không được cùng hoàn một đơn vị.
-    const reserved = await this.prisma.orderReturnItem.groupBy({
-      by: ['orderItemId'],
-      where: {
-        orderItemId: { in: ids },
-        orderReturn: { status: { in: [...OPEN_RETURN_STATUSES] } },
-      },
-      _sum: { quantity: true },
-    });
-    const reservedBy = new Map(
-      reserved.map((row) => [row.orderItemId, row._sum.quantity ?? 0]),
-    );
-    const lines = new Map(order.items.map((item) => [item.id, item]));
-    for (const item of dto.items) {
-      const line = lines.get(item.orderItemId);
-      if (
-        !line ||
-        line.status !== OrderItemStatus.SHIPPED ||
-        !STOCKED_LINE_TYPES.includes(line.lineType)
-      ) {
-        throw new ConflictException({
-          code: ErrorCode.ORDER_RETURN_ORDER_NOT_RETURNABLE,
-          message: `Line ${item.orderItemId} is not a shipped line of this order`,
-        });
-      }
-      const left =
-        line.quantity - line.returnedQuantity - (reservedBy.get(line.id) ?? 0);
-      if (item.quantity > left) {
-        throw new ConflictException({
-          code: ErrorCode.ORDER_RETURN_QTY_EXCEEDS,
-          message: `Cannot return ${item.quantity} of ${line.sku ?? line.productName ?? line.id}: only ${Math.max(left, 0)} left to return`,
-        });
-      }
-    }
-
     const created = await this.prisma.$transaction(async (tx) => {
+      // Khoá đơn trước khi đếm: hai người tạo cùng lúc phải chờ nhau, người sau thấy số đã bị giữ.
+      await lockOrder(tx, tenantId, order.id);
+      await this.assertReturnable(tx, order.id, dto.items);
+
       const row = await tx.orderReturn.create({
         data: {
           tenantId,
@@ -521,7 +480,96 @@ export class OrderReturnService {
       });
       return row;
     });
+
+    await this.notifyCreated(user, tenantId, {
+      id: created.id,
+      returnCode: created.code,
+      orderCode: order.code,
+      branchId: order.branchId,
+      reason: dto.reason,
+    });
     return this.findOne(user, tenantId, created.id);
+  }
+
+  /** Từ chối dòng chưa giao hoặc số lượng vượt phần còn được hoàn; gọi sau khi đã khoá đơn. */
+  private async assertReturnable(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    items: CreateOrderReturnDto['items'],
+  ) {
+    // Số lượng mà các đơn hoàn đang mở của đơn này đã giữ: hai nhân viên không được cùng hoàn một đơn vị.
+    const reserved = await tx.orderReturnItem.groupBy({
+      by: ['orderItemId'],
+      where: {
+        orderItemId: { in: items.map((item) => item.orderItemId) },
+        orderReturn: { status: { in: [...OPEN_RETURN_STATUSES] } },
+      },
+      _sum: { quantity: true },
+    });
+    const reservedBy = new Map(
+      reserved.map((row) => [row.orderItemId, row._sum.quantity ?? 0]),
+    );
+    const rows = await tx.orderItem.findMany({
+      where: { orderId },
+      select: {
+        id: true,
+        status: true,
+        lineType: true,
+        quantity: true,
+        returnedQuantity: true,
+        sku: true,
+        productName: true,
+      },
+    });
+    const lines = new Map(rows.map((row) => [row.id, row]));
+
+    for (const item of items) {
+      const line = lines.get(item.orderItemId);
+      if (
+        !line ||
+        line.status !== OrderItemStatus.SHIPPED ||
+        !STOCKED_LINE_TYPES.includes(line.lineType)
+      ) {
+        throw new ConflictException({
+          code: ErrorCode.ORDER_RETURN_ORDER_NOT_RETURNABLE,
+          message: `Line ${item.orderItemId} is not a shipped line of this order`,
+        });
+      }
+      const left =
+        line.quantity - line.returnedQuantity - (reservedBy.get(line.id) ?? 0);
+      if (item.quantity > left) {
+        throw new ConflictException({
+          code: ErrorCode.ORDER_RETURN_QTY_EXCEEDS,
+          message: `Cannot return ${item.quantity} of ${line.sku ?? line.productName ?? line.id}: only ${Math.max(left, 0)} left to return`,
+        });
+      }
+    }
+  }
+
+  /** Báo chủ shop, quản lý chi nhánh bán và nhân viên có quyền hoàn hàng tại đó, trừ người tạo. */
+  private async notifyCreated(
+    user: AuthUser,
+    tenantId: string,
+    args: {
+      id: string;
+      returnCode: string;
+      orderCode: string;
+      branchId: string;
+      reason: string;
+    },
+  ) {
+    const recipients = await this.notifications.transactionRecipients({
+      tenantId,
+      resource: 'returns',
+      actions: ['create', 'read', 'inspect', 'cancel'],
+      locationIds: [args.branchId],
+    });
+    await this.notifications.notify({
+      ...OrderReturnNotificationTemplates.created(args),
+      tenantId,
+      recipientIds: recipients.filter((id) => id !== user.userId),
+      referenceId: args.id,
+    });
   }
 
   /** `POST /order-returns/:id/receive`: hàng đã về shop. `REQUESTED` → `INSPECTING`. */
