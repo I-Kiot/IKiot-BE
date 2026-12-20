@@ -959,7 +959,7 @@ export class CashDrawerSessionService {
     const log = session.shiftLogs.find(
       (row) => row.staffId === segment.staffId,
     );
-    return { ...segment, staff: log?.staff ?? null };
+    return { ...segment, staff: log ? withNestedProfile(log.staff) : null };
   }
 
   /** Ghi sổ ca nhận / trả két, kiểm thứ tự START/END. */

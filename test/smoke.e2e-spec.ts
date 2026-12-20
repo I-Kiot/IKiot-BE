@@ -975,6 +975,13 @@ describe('smoke: products / inventory / staff / stock movements', () => {
       })
       .expect(201);
 
+    // Nhân viên chỉ nhận được sau khi chủ shop chuyển đơn sang đang vận chuyển.
+    await http()
+      .patch(`/stock-movements/${created.body.data.id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
+
     const login = await loginOk({
       phoneNumber: PHONE_STAFF,
       password: 'newpass123',
@@ -1005,6 +1012,11 @@ describe('smoke: products / inventory / staff / stock movements', () => {
         details: [{ productItemId: itemBId, quantity: 1, importPrice: 100000 }],
       })
       .expect(201);
+    await http()
+      .patch(`/stock-movements/${again.body.data.id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
     await http()
       .patch(`/stock-movements/${again.body.data.id}/receive`)
       .set(auth(login.body.data.accessToken))

@@ -554,7 +554,7 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
       response: { code: ErrorCode.VALIDATION_FAILED },
     });
     await expect(
-      service.setLevelHeights(owner, tenantId, ok.rack.id, [3, 3]),
+      service.setLevelHeights(owner, tenantId, ok.rack.id, [3, 3.5]),
     ).rejects.toMatchObject({
       response: { code: ErrorCode.STORAGE_NODE_TOO_TALL },
     });
@@ -616,7 +616,8 @@ describe('Warehouse layout – WarehouseLayoutsService', () => {
       service.upsertLayout(owner, tenantId, locA, {
         width: 20,
         depth: 15,
-        height: 2.5,
+        // Kệ đang cao 2 m (spec [1, 1]) nên trần phải thấp hơn mức này.
+        height: 1.5,
       }),
     ).rejects.toMatchObject({
       response: {

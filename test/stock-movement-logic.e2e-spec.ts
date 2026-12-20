@@ -91,6 +91,46 @@ describe('stock movement logic', () => {
     return created.id;
   }
 
+  /** Tạo nhân viên ở một địa điểm với các quyền đã cho. */
+  async function makeStaff(
+    locationId: string,
+    permissions: string[],
+  ): Promise<AuthUser> {
+    const id = randomUUID();
+    const role = await prisma.role.create({
+      data: {
+        tenantId,
+        name: `role-${id}`,
+        permissions: {
+          create: permissions.map((key) => {
+            const [resource, action] = key.split(':');
+            return { resource, action };
+          }),
+        },
+      },
+    });
+    await prisma.user.create({
+      data: {
+        id,
+        tenantId,
+        phoneNumber: `logic-${id}`,
+        systemRole: SystemRole.STAFF,
+        roleId: role.id,
+        locationId,
+      },
+    });
+    return {
+      ...owner,
+      userId: id,
+      systemRole: SystemRole.STAFF,
+      roleId: role.id,
+      branchId: locationId === branchId ? locationId : null,
+      warehouseId: locationId === warehouseId ? locationId : null,
+      permissions: new Set(permissions),
+      phoneNumber: `logic-${id}`,
+    };
+  }
+
   const codeOf = async (promise: Promise<unknown>) => {
     try {
       await promise;
@@ -149,6 +189,11 @@ describe('stock movement logic', () => {
       });
       await prisma.inventoryLot.deleteMany({ where });
       await prisma.stockMovementRequest.deleteMany({ where });
+      await prisma.productItemSupplier.deleteMany({
+        where: { supplier: { tenantId } },
+      });
+      await prisma.supplierDebtEntry.deleteMany({ where });
+      await prisma.supplier.deleteMany({ where });
       await prisma.inventory.deleteMany({ where });
       await prisma.notification.deleteMany({ where });
       await prisma.auditLog.deleteMany({ where });
@@ -158,6 +203,7 @@ describe('stock movement logic', () => {
       await prisma.warehouse.deleteMany({ where });
       await prisma.location.deleteMany({ where });
       await prisma.user.deleteMany({ where });
+      await prisma.role.deleteMany({ where });
       await prisma.tenant.deleteMany({ where: { id: tenantId } });
     } finally {
       await app?.close();
@@ -264,5 +310,62 @@ describe('stock movement logic', () => {
         { type: 'body', metatype: ReceiveMovementDto },
       ),
     ).rejects.toThrow();
+  });
+
+  it('lets branch staff raise a supplier import but not receive it before it is in transit', async () => {
+    const item = await makeItem();
+    const supplier = await prisma.supplier.create({
+      data: { tenantId, supplierName: `NCC ${item}` },
+    });
+    const staff = await makeStaff(branchId, [
+      'stock_movement:create',
+      'stock_movement:receive',
+    ]);
+    const bystander = await makeStaff(branchId, ['orders:read']);
+
+    const created = await movements.create(staff, {
+      movementType: 'IMPORT',
+      fromSupplierId: supplier.id,
+      toLocationId: branchId,
+      details: [{ productItemId: item, quantity: 3, importPrice: 100 }],
+    });
+    const receipt = {
+      details: [{ productItemId: item, receivedQuantity: 3 }],
+    };
+    expect(await codeOf(movements.receive(staff, created.id, receipt))).toBe(
+      ErrorCode.STOCK_MOVEMENT_STATUS_INVALID,
+    );
+
+    await movements.ship(owner, created.id);
+    await movements.receive(staff, created.id, receipt);
+    expect(await stockAt(branchId, item)).toBe(3);
+
+    const notified = async (recipientId: string) =>
+      (
+        await prisma.notification.findMany({
+          where: { tenantId, recipientId, referenceId: created.id },
+          select: { type: true },
+        })
+      ).map((row) => row.type);
+    expect(await notified(staff.userId)).toContain('STOCK_MOVEMENT_IN_TRANSIT');
+    expect(await notified(owner.userId)).toContain('STOCK_MOVEMENT_CREATED');
+    expect(await notified(bystander.userId)).toEqual([]);
+  });
+
+  it('lets the owner receive a supplier import that is still pending', async () => {
+    const item = await makeItem();
+    const supplier = await prisma.supplier.create({
+      data: { tenantId, supplierName: `NCC ${item}` },
+    });
+    const created = await movements.create(owner, {
+      movementType: 'IMPORT',
+      fromSupplierId: supplier.id,
+      toLocationId: warehouseId,
+      details: [{ productItemId: item, quantity: 2, importPrice: 100 }],
+    });
+    await movements.receive(owner, created.id, {
+      details: [{ productItemId: item, receivedQuantity: 2 }],
+    });
+    expect(await stockAt(warehouseId, item)).toBe(2);
   });
 });

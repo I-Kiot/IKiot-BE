@@ -542,6 +542,7 @@ describe('Excel export in the import template format', () => {
     );
     expect(workbook.worksheets.map((s) => s.name)).toEqual([
       'Hàng hóa',
+      'Serial',
       'Hướng dẫn',
       'Danh sách',
     ]);
@@ -573,6 +574,7 @@ describe('Excel export in the import template format', () => {
       isManufacturable: 'Có',
       vat: 10,
       warrantyPeriod: '12 tháng',
+      trackSerial: 'Không',
     };
     expect(rows[0]).toEqual({
       name: `Lắp đặt ${suffix}`,

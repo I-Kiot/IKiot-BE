@@ -510,7 +510,8 @@ describe('parseImportRows', () => {
     const HN = 'Tồn kho - CN Hà Nội';
     const tracked = (
       over: ImportRow['cells'] = {},
-      stock: number | undefined = 3,
+      // null = không điền tồn (truyền undefined sẽ lấy mặc định 3).
+      stock: number | null = 3,
     ): ImportRow => ({
       ...row({
         name: 'Tủ lạnh',
@@ -521,7 +522,7 @@ describe('parseImportRows', () => {
         ...over,
       }),
       stock:
-        stock === undefined
+        stock === null
           ? []
           : [{ header: HN, locationId: 'loc-hn', value: stock }],
     });
@@ -559,7 +560,7 @@ describe('parseImportRows', () => {
 
     it('refuses tracking a service', () => {
       const { errors } = parseImportRows(
-        [tracked({ productType: 'Dịch vụ' }, undefined)],
+        [tracked({ productType: 'Dịch vụ' }, null)],
         lookups(),
       );
       expect(errors).toEqual([

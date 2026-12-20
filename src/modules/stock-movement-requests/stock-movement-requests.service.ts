@@ -273,9 +273,7 @@ export class StockMovementService {
             created.id,
             created.movementType,
           )),
-      // Import do nơi nhận chờ; chuyển do nơi gửi xử lý.
-      notifyFrom: created.movementType !== MovementType.IMPORT,
-      notifyTo: created.movementType === MovementType.IMPORT,
+      ...this.createdAudience(created.movementType),
     });
 
     return this.toResponse(created);
@@ -497,7 +495,7 @@ export class StockMovementService {
     await this.inventory.notifyLowStock(crossings);
     await this.notifyMovement(shipped, user.userId, {
       ...StockMovementNotificationTemplates.inTransit(shipped.id),
-      notifyTo: true,
+      toActions: ['receive'],
     });
 
     return this.toResponse(shipped);
@@ -508,12 +506,11 @@ export class StockMovementService {
     const tenantId = this.tenantOf(user);
     const request = await this.findRow(tenantId, id);
     this.assertCanActAt(user, this.destination(request));
-    this.assertStatus(
-      request,
-      request.movementType === MovementType.IMPORT
-        ? [MovementStatus.PENDING, MovementStatus.IN_TRANSIT]
-        : [MovementStatus.IN_TRANSIT],
+    const receivableStatuses = this.receivableStatuses(
+      user,
+      request.movementType,
     );
+    this.assertStatus(request, receivableStatuses);
     // Chặn combo / dịch vụ.
     assertHoldsStock(request.details.map((line) => line.productItem));
 
@@ -593,19 +590,11 @@ export class StockMovementService {
     const { received, creditWarning } = await this.prisma.$transaction(
       async (tx) => {
         // Chiếm phiếu trước khi ghi tồn và công nợ.
-        await this.claim(
-          tx,
-          tenantId,
-          id,
-          request.movementType === MovementType.IMPORT
-            ? [MovementStatus.PENDING, MovementStatus.IN_TRANSIT]
-            : [MovementStatus.IN_TRANSIT],
-          {
-            status: MovementStatus.RECEIVED,
-            receivedById: user.userId,
-            receivedAt: new Date(),
-          },
-        );
+        await this.claim(tx, tenantId, id, receivableStatuses, {
+          status: MovementStatus.RECEIVED,
+          receivedById: user.userId,
+          receivedAt: new Date(),
+        });
         let importCost = 0;
         const serial = await this.units.serialItemIds(
           tx,
@@ -786,7 +775,8 @@ export class StockMovementService {
     await this.notifyMovement(received, user.userId, {
       ...StockMovementNotificationTemplates.received(received.id),
       notifyCreator: true,
-      notifyFrom: true,
+      fromActions: ['read'],
+      toActions: ['read'],
     });
 
     const [response] = await this.withReceivedUnits([
@@ -1170,8 +1160,8 @@ export class StockMovementService {
     await this.notifyMovement(cancelled, user.userId, {
       ...StockMovementNotificationTemplates.cancelled(cancelled.id),
       notifyCreator: true,
-      notifyFrom: true,
-      notifyTo: true,
+      fromActions: ['read'],
+      toActions: ['read'],
     });
 
     return this.toResponse(cancelled);
@@ -1555,6 +1545,15 @@ export class StockMovementService {
     }
   }
 
+  /** Trạng thái người này được nhận hàng: đơn nhập chưa vận chuyển chỉ chủ shop nhận được. */
+  private receivableStatuses(user: AuthUser, movementType: string): string[] {
+    const isLocationStaff = this.postingOf(user) !== null;
+    if (movementType === MovementType.IMPORT && !isLocationStaff) {
+      return [MovementStatus.PENDING, MovementStatus.IN_TRANSIT];
+    }
+    return [MovementStatus.IN_TRANSIT];
+  }
+
   private assertStatus(request: MovementRow, allowed: readonly string[]): void {
     if (!allowed.includes(request.status)) {
       throw new ConflictException({
@@ -1835,7 +1834,27 @@ export class StockMovementService {
     );
   }
 
-  /** Báo người liên quan sau khi xong, bỏ người thao tác. */
+  /** Ai cần biết khi phiếu mới được lập: nơi phải làm bước tiếp theo. */
+  private createdAudience(movementType: string): {
+    fromActions?: readonly string[];
+    toActions?: readonly string[];
+  } {
+    // Phiếu nhập do nơi nhận chờ hàng.
+    if (movementType === MovementType.IMPORT) {
+      return { toActions: ['receive'] };
+    }
+    // Kiểm kê chờ người duyệt tại nơi kiểm.
+    if (movementType === MovementType.ADJUST) {
+      return { fromActions: ['approve'] };
+    }
+    // Phiếu chuyển do nơi gửi soạn hàng.
+    return { fromActions: ['update', 'approve'] };
+  }
+
+  /**
+   * Báo người liên quan sau khi xong, bỏ người thao tác.
+   * `fromActions` / `toActions`: báo đầu gửi / đầu nhận, gồm nhân viên có một trong các quyền `stock_movement` đó.
+   */
   private async notifyMovement(
     request: MovementRow,
     actorId: string,
@@ -1845,28 +1864,32 @@ export class StockMovementService {
       description: string;
       link?: string;
       notifyCreator?: boolean;
-      notifyFrom?: boolean;
-      notifyTo?: boolean;
+      fromActions?: readonly string[];
+      toActions?: readonly string[];
     },
   ): Promise<void> {
-    const { notifyCreator, notifyFrom, notifyTo, ...content } = options;
+    const { notifyCreator, fromActions, toActions, ...content } = options;
     const tenantId = request.tenantId;
 
     const recipients: string[] = [];
     if (notifyCreator) recipients.push(request.createdById);
-    if (notifyFrom) {
+    if (fromActions) {
       recipients.push(
-        ...(await this.notifications.managersOfLocation({
+        ...(await this.notifications.transactionRecipients({
           tenantId,
-          locationId: request.fromLocationId,
+          resource: 'stock_movement',
+          actions: fromActions,
+          locationIds: [request.fromLocationId],
         })),
       );
     }
-    if (notifyTo) {
+    if (toActions) {
       recipients.push(
-        ...(await this.notifications.managersOfLocation({
+        ...(await this.notifications.transactionRecipients({
           tenantId,
-          locationId: request.toLocationId,
+          resource: 'stock_movement',
+          actions: toActions,
+          locationIds: [request.toLocationId],
         })),
       );
     }
