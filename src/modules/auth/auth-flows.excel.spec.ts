@@ -2,7 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  HttpException,
+  HttpException,  
   Logger,
   ServiceUnavailableException,
   UnauthorizedException,

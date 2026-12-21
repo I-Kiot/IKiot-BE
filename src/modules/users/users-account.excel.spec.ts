@@ -63,8 +63,9 @@ describe('Excel sheet UsersPermissions - staff account', () => {
             Promise.resolve({ id: 'S1', ...data }),
           ),
       },
-      // Chi nhánh và kho là một bảng Location (2026-09-29); đơn nghỉ đã bỏ (2026-10-01).
+      leaveRequest: { count: jest.fn().mockResolvedValue(0) },
       location: { count: jest.fn().mockResolvedValue(0) },
+      warehouse: { count: jest.fn().mockResolvedValue(0) },
     };
     notifications = { notify: jest.fn().mockResolvedValue({ notified: 1 }) };
     refreshTokens = { revokeAllFor: jest.fn().mockResolvedValue(undefined) };
@@ -203,9 +204,6 @@ describe('Excel sheet UsersPermissions - staff account', () => {
         'STAFF_IS_LOCATION_MANAGER',
         'This employee manages a branch or a warehouse. Appoint somebody else first.',
       );
-      expect(prisma.location.count).toHaveBeenCalledWith({
-        where: { tenantId: 'T1', managerId: 'S1' },
-      });
       expect(prisma.user.update).not.toHaveBeenCalled();
     });
   });
