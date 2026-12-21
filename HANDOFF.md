@@ -1639,3 +1639,7 @@ Không đổi database. `POST /order-returns/:id/inspect` đã nhận `items[].s
 - **Đã kiểm**: e2e `cash-drawer-balance` mới (8 ca, gồm hai khoản chi cùng lúc) và mọi bộ e2e có chi tiền mặt; trên trình duyệt: quầy khi chưa mở két / thiếu tiền / nạp rồi bán, trả NCC, thu ngân không có quyền nạp. Trượt sẵn trên `dev`, không do thay đổi này: e2e `warehouse-layout`, `excel-export`, `workshop-accept`, unit `product-import.parser` (dịch vụ bật serial).
 - **Chưa thử trên trình duyệt**: các hộp hoàn tiền của đơn, thu tiền mặt thay QR, nhận ca với số mới.
 - **Giữ nguyên**: phiên cũ đã ghi sai không sửa lại; bán thu đúng tiền khi chưa mở két vẫn được và không thuộc phiên nào.
+
+## 2026-12-21 - Hoá đơn gói cần quyền "Gói dịch vụ"
+
+- `GET /subscription/invoices` và `GET /subscription/invoice/:invoiceId/status` trước đây không có `@Permissions`, nên nhân viên nào gọi thẳng API cũng đọc được hoá đơn gói của shop mình (FE chỉ chặn ở trang). Giờ cần `subscriptions:read` hoặc `subscriptions:manage` (người tạo QR thanh toán vẫn theo dõi được hoá đơn). Chủ shop và admin không đổi. Không thêm quyền, không đổi database.
