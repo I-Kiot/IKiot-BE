@@ -1,7 +1,9 @@
 import {
   deliveryOvershoots,
   nextProductionDeliveryCode,
+  ProductionDeliveryService,
 } from './production-deliveries.service';
+import type { AuthUser } from '../../common/types/auth-user.type';
 
 describe('deliveryOvershoots', () => {
   const lines = [
@@ -61,5 +63,29 @@ describe('nextProductionDeliveryCode', () => {
   });
   it('ignores a code of another shape', () => {
     expect(nextProductionDeliveryCode('YCSX000009')).toBe('PGX000001');
+  });
+});
+
+// Trang "Xưởng của tôi": yêu cầu gửi gần nhất đứng đầu, id làm khoá phụ để các trang không lặp hay sót dòng.
+describe('ProductionDeliveryService.listForWorkshop', () => {
+  it('orders requests by newest sentAt, then id', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const prisma = {
+      productionRequest: { findMany, count: jest.fn().mockResolvedValue(0) },
+    };
+    const service = new ProductionDeliveryService(
+      prisma as never,
+      { toResponse: jest.fn() } as never,
+      {} as never,
+      {} as never,
+    );
+    const user = { tenantId: 't1', workshopId: 'w1' } as AuthUser;
+
+    await service.listForWorkshop(user, { page: 1, limit: 10 } as never);
+
+    expect(findMany.mock.calls[0][0].orderBy).toEqual([
+      { sentAt: { sort: 'desc', nulls: 'last' } },
+      { id: 'desc' },
+    ]);
   });
 });
