@@ -133,6 +133,7 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
       subscriptionInvoice: {
         findUnique: jest.fn().mockResolvedValue(invoice()),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({}),
       },
       platformSepayTransaction: {
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -328,6 +329,29 @@ describe('Excel sheet Subscriptions - handleSepayWebhook', () => {
     expect(
       prisma.subscription.update.mock.calls[0][0].data.historyLogs.create.event,
     ).toBe('RENEWED');
+  });
+
+  it('UTC047b: renewing a plan with days left adds them on, not from today', async () => {
+    const startDate = new Date(Date.now() - 20 * DAY);
+    const endDate = new Date(Date.now() + 10 * DAY);
+    prisma.subscription.findUnique.mockResolvedValue({
+      id: 'S1',
+      planId: 'PRO',
+      status: 'ACTIVE',
+      startDate,
+      endDate,
+    });
+    await service.handleSepayWebhook('secret', incoming());
+    const { data } = prisma.subscription.update.mock.calls[0][0];
+    expect(data.startDate).toEqual(startDate);
+    expect(data.endDate.getTime()).toBe(endDate.getTime() + 30 * DAY);
+    expect(prisma.subscriptionInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'INV1' },
+      data: {
+        billingPeriodStart: endDate,
+        billingPeriodEnd: data.endDate,
+      },
+    });
   });
 
   it('UTC048: a yearly plan runs for 365 days and an overpayment is accepted', async () => {

@@ -1640,6 +1640,13 @@ Không đổi database. `POST /order-returns/:id/inspect` đã nhận `items[].s
 - **Chưa thử trên trình duyệt**: các hộp hoàn tiền của đơn, thu tiền mặt thay QR, nhận ca với số mới.
 - **Giữ nguyên**: phiên cũ đã ghi sai không sửa lại; bán thu đúng tiền khi chưa mở két vẫn được và không thuộc phiên nào.
 
+## 2026-12-21 - Gia hạn gói còn hạn thì cộng dồn số ngày còn lại
+
+- Trước đây mỗi lần SePay báo tiền gói về, `activateSubscription` đặt `startDate` = lúc trả và `endDate` = hôm đó + số ngày của gói, nên shop gia hạn khi còn 10 ngày mất 10 ngày đó.
+- Giờ quy tắc nằm ở một hàm thuần `paidTermFor` (`subscriptions/subscription-term.ts`, unit test `subscription-term.spec.ts`): **trả đúng gói đang dùng, gói `ACTIVE` và `endDate` còn sau lúc trả** thì cộng nối vào `endDate` cũ (giữ `startDate` cũ). Còn lại (đã hết hạn, PAST_DUE, đổi gói khác, từ dùng thử lên gói trả phí) vẫn tính từ lúc trả: ngày còn lại của gói khác không quy đổi.
+- Kỳ trên hoá đơn (`billingPeriodStart/End`) lúc tạo QR tính bằng cùng hàm, và được ghi lại đúng kỳ thật trong transaction lúc tiền về.
+- Không đổi database, không thêm quyền. `adminUpgradePlan` (admin đổi gói tay) giữ nguyên, vẫn tính từ hôm đổi.
+- **Đã chạy**: `tsc`, eslint các file sửa, toàn bộ unit test (thêm UTC047b trong `subscription-payment.excel.spec.ts`). **Chưa chạy**: e2e (Docker không chạy trên máy), chưa thử thanh toán thật.
 ## 2026-12-21 - Hoá đơn gói cần quyền "Gói dịch vụ"
 
 - `GET /subscription/invoices` và `GET /subscription/invoice/:invoiceId/status` trước đây không có `@Permissions`, nên nhân viên nào gọi thẳng API cũng đọc được hoá đơn gói của shop mình (FE chỉ chặn ở trang). Giờ cần `subscriptions:read` hoặc `subscriptions:manage` (người tạo QR thanh toán vẫn theo dõi được hoá đơn). Chủ shop và admin không đổi. Không thêm quyền, không đổi database.
