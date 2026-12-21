@@ -160,8 +160,8 @@ export class ProductionDeliveryService {
       this.prisma.productionRequest.findMany({
         where,
         include: DETAIL_INCLUDE,
-        // Còn nợ đứng trước, rồi tới ngày hẹn.
-        orderBy: [{ expectedReadyDate: 'asc' }, { createdAt: 'desc' }],
+        // Mới gửi nhất lên đầu (khớp cột "Ngày gửi"); id làm khoá phụ để các trang không lặp hay sót dòng.
+        orderBy: [{ sentAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
         skip: skipFor(query.page, query.limit),
         take: query.limit,
       }),
