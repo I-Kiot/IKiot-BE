@@ -7,6 +7,8 @@ export async function deleteTenantMoneyTrail(
 ): Promise<void> {
   // Xoá nhật ký doanh thu.
   await prisma.salesJournalEntry.deleteMany({ where: { tenantId } });
+  // Xoá sổ công nợ khách trước các bảng nó tham chiếu.
+  await prisma.customerDebtEntry.deleteMany({ where: { tenantId } });
   // Xoá sổ công nợ NCC, lịch sử nhận tiền và lịch sử giá.
   await prisma.supplierDebtEntry.deleteMany({ where: { tenantId } });
   await prisma.tenantBankingChange.deleteMany({ where: { tenantId } });

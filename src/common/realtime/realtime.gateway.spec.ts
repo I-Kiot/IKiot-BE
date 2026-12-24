@@ -34,3 +34,61 @@ describe('RealtimeGateway.emitToRoomExcept', () => {
     expect(emit).toHaveBeenCalledWith('order:paid', { b: 2 });
   });
 });
+
+describe('RealtimeGateway.handleConnection', () => {
+  function connect(payload: Record<string, unknown>) {
+    const jwt = { verify: jest.fn(() => payload) } as unknown as JwtService;
+    const prisma = {
+      user: {
+        findUnique: jest.fn(() =>
+          Promise.resolve({
+            id: 'U1',
+            tenantId: 'T1',
+            systemRole: 'TENANT_OWNER',
+            status: 'ACTIVE',
+          }),
+        ),
+      },
+    } as unknown as PrismaService;
+    const gateway = new RealtimeGateway(jwt, prisma);
+    const client = {
+      handshake: { auth: { token: 'tok' }, headers: {} },
+      join: jest.fn(() => Promise.resolve()),
+      disconnect: jest.fn(),
+    };
+    return { gateway, client };
+  }
+
+  afterEach(() => jest.useRealTimers());
+
+  it.each(['otp_challenge', 'password_reset', 'refresh'])(
+    'refuses a %s token and joins no room',
+    async (type) => {
+      const { gateway, client } = connect({ sub: 'U1', type });
+      await gateway.handleConnection(client as never);
+      expect(client.join).not.toHaveBeenCalled();
+      expect(client.disconnect).toHaveBeenCalledWith(true);
+    },
+  );
+
+  it('accepts an access token and disconnects when it expires', async () => {
+    jest.useFakeTimers();
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const { gateway, client } = connect({ sub: 'U1', exp });
+    await gateway.handleConnection(client as never);
+    expect(client.join).toHaveBeenCalledWith('tenant:T1');
+    expect(client.disconnect).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(61_000);
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+  });
+
+  it('clears the expiry timer on disconnect', async () => {
+    jest.useFakeTimers();
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const { gateway, client } = connect({ sub: 'U1', exp });
+    await gateway.handleConnection(client as never);
+    gateway.handleDisconnect(client as never);
+    jest.advanceTimersByTime(61_000);
+    expect(client.disconnect).not.toHaveBeenCalled();
+  });
+});

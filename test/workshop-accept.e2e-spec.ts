@@ -169,6 +169,8 @@ describe('workshop accepts a production request', () => {
         tenantId,
         code: `DH-${orderId}`,
         status: 'CONFIRMED',
+        // Đơn đã xác nhận bắt buộc có người phụ trách (ràng buộc `orders_assignee_required`).
+        assigneeId: ownerId,
         priority: 'HIGH',
         branchId,
         customerId,

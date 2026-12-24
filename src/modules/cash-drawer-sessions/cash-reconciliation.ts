@@ -26,6 +26,8 @@ export interface CashMovement {
   /** `INCOME` | `EXPENSE` - dấu được áp dụng ở đây, không phải caller. */
   flowType: string;
   amount: number;
+  /** Chủ nạp thêm tiền giữa ca: làm két đầy lên nhưng không phải tiền thu. */
+  topUp?: boolean;
 }
 
 /** Phần của sổ ca mà phép tính này cần. */
@@ -61,7 +63,9 @@ export interface CashSegment {
   cashIn: number;
   cashOut: number;
   netCash: number;
-  /** `openingCount + netCash` - lẽ ra phải có bao nhiêu trong két tại `to`. */
+  /** Tiền chủ nạp thêm trong đoạn, không nằm trong `cashIn`. */
+  topUp: number;
+  /** `openingCount + netCash + topUp` - lẽ ra phải có bao nhiêu trong két tại `to`. */
   expected: number;
   /** `closingCount − expected`. Âm là hụt, dương là thừa. `null` nếu chưa đóng. */
   variance: number | null;
@@ -73,8 +77,12 @@ export interface Reconciliation {
   cashIn: number;
   cashOut: number;
   netCash: number;
-  /** `openingAmount + netCash` - lẽ ra két phải có gì khi kết thúc ngày. */
+  /** Tiền chủ nạp thêm trong phiên, không nằm trong `cashIn`. */
+  topUp: number;
+  /** `openingAmount + netCash + topUp` - lẽ ra két phải có gì khi kết thúc ngày. */
   expectedClosing: number;
+  /** Tiền đang có trong két, tính từ lần đếm gần nhất; `null` khi đã chốt. */
+  currentBalance: number | null;
   countedClosing: number | null;
   variance: number | null;
   movementCount: number;
@@ -114,19 +122,24 @@ export function reconcileSession(input: ReconcileInput): Reconciliation {
 
     let cashIn = 0;
     let cashOut = 0;
+    let topUp = 0;
     let movementCount = 0;
     while (cursor < movements.length) {
       const movement = movements[cursor];
       // Đoạn cuối không có biên trên: chạy đến hết ngày giao dịch.
       if (next && movement.at.getTime() >= next.loggedAt.getTime()) break;
+      cursor++;
+      if (movement.topUp) {
+        topUp += movement.amount;
+        continue;
+      }
       if (movement.flowType === FlowType.INCOME) cashIn += movement.amount;
       else cashOut += movement.amount;
       movementCount++;
-      cursor++;
     }
 
     const netCash = cashIn - cashOut;
-    const expected = openingCount + netCash;
+    const expected = openingCount + netCash + topUp;
     const closingCount = next ? next.amount : input.finalAmount;
 
     segments.push({
@@ -140,6 +153,7 @@ export function reconcileSession(input: ReconcileInput): Reconciliation {
       cashIn: money(cashIn),
       cashOut: money(cashOut),
       netCash: money(netCash),
+      topUp: money(topUp),
       expected: money(expected),
       variance: closingCount === null ? null : money(closingCount - expected),
       movementCount,
@@ -149,28 +163,35 @@ export function reconcileSession(input: ReconcileInput): Reconciliation {
     openingCount = closingCount;
   }
 
-  const cashIn = movements
+  const flows = movements.filter((m) => !m.topUp);
+  const topUp = movements
+    .filter((m) => m.topUp)
+    .reduce((sum, m) => sum + m.amount, 0);
+  const cashIn = flows
     .filter((m) => m.flowType === FlowType.INCOME)
     .reduce((sum, m) => sum + m.amount, 0);
-  const cashOut = movements
+  const cashOut = flows
     .filter((m) => m.flowType !== FlowType.INCOME)
     .reduce((sum, m) => sum + m.amount, 0);
   const netCash = cashIn - cashOut;
-  const expectedClosing = input.openingAmount + netCash;
+  const expectedClosing = input.openingAmount + netCash + topUp;
 
   return {
     openingAmount: money(input.openingAmount),
     cashIn: money(cashIn),
     cashOut: money(cashOut),
     netCash: money(netCash),
+    topUp: money(topUp),
     expectedClosing: money(expectedClosing),
+    currentBalance:
+      input.finalAmount === null ? (segments.at(-1)?.expected ?? null) : null,
     countedClosing:
       input.finalAmount === null ? null : money(input.finalAmount),
     variance:
       input.finalAmount === null
         ? null
         : money(input.finalAmount - expectedClosing),
-    movementCount: movements.length,
+    movementCount: flows.length,
     segments,
   };
 }
@@ -191,22 +212,25 @@ export function summarizeVariance(input: {
   finalAmount: number | null;
   cashIn: number;
   cashOut: number;
+  topUp: number;
 }): {
   openingAmount: number;
   cashIn: number;
   cashOut: number;
   netCash: number;
+  topUp: number;
   expectedClosing: number;
   countedClosing: number | null;
   variance: number | null;
 } {
   const netCash = input.cashIn - input.cashOut;
-  const expectedClosing = input.openingAmount + netCash;
+  const expectedClosing = input.openingAmount + netCash + input.topUp;
   return {
     openingAmount: money(input.openingAmount),
     cashIn: money(input.cashIn),
     cashOut: money(input.cashOut),
     netCash: money(netCash),
+    topUp: money(input.topUp),
     expectedClosing: money(expectedClosing),
     countedClosing:
       input.finalAmount === null ? null : money(input.finalAmount),

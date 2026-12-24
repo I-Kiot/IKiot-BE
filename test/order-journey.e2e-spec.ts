@@ -7,6 +7,7 @@ import { AllExceptionsFilter } from './../src/common/filters/all-exceptions.filt
 import { PrismaService } from './../src/prisma/prisma.service';
 import { assertMoneyInvariants } from './helpers/money-invariants';
 import { businessDate } from '../src/modules/cash-drawer-sessions/business-date';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Kiểm toàn bộ hành trình đơn qua HTTP (Postgres thật); các test chạy theo thứ tự. */
 jest.setTimeout(120_000);
@@ -109,6 +110,7 @@ describe('F-1 order journey, end to end over HTTP', () => {
     });
     await prisma.fulfillment.deleteMany({ where: { tenantId: t } });
     await prisma.cashFlow.deleteMany({ where: { tenantId: t } });
+    await clearDrawers(prisma, t);
     await prisma.payment.deleteMany({
       where: { tenantId: t, refundOfPaymentId: { not: null } },
     });
@@ -285,6 +287,22 @@ describe('F-1 order journey, end to end over HTTP', () => {
     expect(journey.body.data.map((o: { id: string }) => o.id)).toContain(
       orderId,
     );
+
+    // Lọc theo phiên bản (màn chi tiết phiên bản): có đơn này; phiên bản khác thì không.
+    const bySofa = await http()
+      .get('/orders')
+      .query({ productItemId: sofaId })
+      .set(auth())
+      .expect(200);
+    expect(bySofa.body.data.map((o: { id: string }) => o.id)).toEqual([
+      orderId,
+    ]);
+    const byOther = await http()
+      .get('/orders')
+      .query({ productItemId: '00000000-0000-4000-8000-000000000000' })
+      .set(auth())
+      .expect(200);
+    expect(byOther.body.data).toEqual([]);
   });
 
   it('cannot pack what is not on the shelf', async () => {
@@ -475,6 +493,8 @@ describe('F-1 order journey, end to end over HTTP', () => {
   });
 
   it('takes back a damaged piece as a damaged lot where it shipped from', async () => {
+    // Hoàn tiền mặt lấy từ két chi nhánh nên két phải đang mở.
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
     const created = await http()
       .post('/order-returns')
       .set(auth())

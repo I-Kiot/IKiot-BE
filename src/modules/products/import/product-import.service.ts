@@ -12,6 +12,7 @@ import type { CellValue } from '../../../common/excel/import-cells';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ErrorCode } from '../../../common/errors/error-codes';
 import { ProductStatus } from '../../../common/constants/product-status';
+import { TrackingMode } from '../../../common/constants/stock-unit';
 import { ProductService } from '../products.service';
 import { StockMovementService } from '../../stock-movement-requests/stock-movement-requests.service';
 import { LocationStatus } from '../../../common/constants/location-status';
@@ -27,8 +28,11 @@ import {
   LISTS_SHEET,
   MAX_IMPORT_BYTES,
   MAX_IMPORT_ROWS,
+  MAX_SERIAL_ROWS,
   NO,
   PRODUCT_TYPE_LABELS,
+  SERIAL_SHEET,
+  SERIAL_SHEET_HEADERS,
   STATUS_LABELS,
   STOCK_COLUMN_FORMAT,
   STOCK_COLUMN_NOTE,
@@ -54,6 +58,7 @@ import type {
   ImportError,
   ImportLookups,
   ImportRow,
+  SerialRow,
   StockCell,
 } from './product-import.parser';
 
@@ -62,6 +67,14 @@ const MAX_REPORTED_ERRORS = 200;
 
 export const XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** Một dòng của trang "Serial" khi xuất file: serial đang có của một SKU tại một địa điểm. */
+export interface ProductSheetSerial {
+  /** SKU của mặt hàng, trống SKU thì mã hàng - đúng cách trang Serial tra khi nhập lại. */
+  sku: string;
+  locationId: string;
+  serial: string;
+}
 
 /** Một dòng của trang "Hàng hóa": giá trị theo khoá cột, cộng tồn kho theo id địa điểm (cột "Tồn kho - ..."). */
 export type ProductSheetRow = Partial<Record<ImportColumnKey, CellValue>> & {
@@ -106,7 +119,11 @@ export class ProductImportService {
   }
 
   /** File cùng khuôn với file mẫu, trang "Hàng hóa" điền sẵn `rows` (xuất file dùng để sửa rồi nhập lại). */
-  async buildFile(tenantId: string, rows: ProductSheetRow[]): Promise<Buffer> {
+  async buildFile(
+    tenantId: string,
+    rows: ProductSheetRow[],
+    serials: ProductSheetSerial[] = [],
+  ): Promise<Buffer> {
     const [categories, brands, suppliers, locations] = await Promise.all([
       this.categoryLabels(tenantId),
       this.prisma.brand.findMany({
@@ -135,6 +152,9 @@ export class ProductImportService {
     const sheet = workbook.addWorksheet(IMPORT_SHEET, {
       views: [{ state: 'frozen', ySplit: 1 }],
     });
+    const serialSheet = workbook.addWorksheet(SERIAL_SHEET, {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
     const guide = workbook.addWorksheet(GUIDE_SHEET);
     const listSheet = workbook.addWorksheet(LISTS_SHEET);
 
@@ -142,6 +162,7 @@ export class ProductImportService {
     this.writeDataSheet(sheet, listRanges, rows.length);
     this.writeStockColumns(sheet, locations);
     this.writeRows(sheet, rows, locations);
+    this.writeSerialSheet(serialSheet, serials, locations);
     this.writeGuide(guide, locations);
 
     return Buffer.from(await workbook.xlsx.writeBuffer());
@@ -235,6 +256,48 @@ export class ProductImportService {
       }
     });
     sheet.getRow(1).height = 36;
+  }
+
+  /** Trang "Serial": chỉ có dòng tiêu đề - ví dụ nằm ở trang Hướng dẫn để không bị nhập nhầm. */
+  private writeSerialSheet(
+    sheet: ExcelJS.Worksheet,
+    serials: ProductSheetSerial[],
+    locations: StockLocation[],
+  ): void {
+    const notes: Record<keyof typeof SERIAL_SHEET_HEADERS, string> = {
+      sku: 'SKU của mặt hàng ở trang Hàng hóa (để trống SKU thì điền mã hàng). Mặt hàng phải bật "Theo dõi serial".',
+      location:
+        'Tên kho/chi nhánh, đúng như tiêu đề cột "Tồn kho - <tên>" ở trang Hàng hóa.',
+      serial:
+        'Serial của hãng in trên chiếc hàng, mỗi dòng một chiếc. Không trùng nhau và không trùng serial đã có trong cửa hàng (không phân biệt hoa thường).',
+    };
+    (
+      Object.keys(SERIAL_SHEET_HEADERS) as (keyof typeof SERIAL_SHEET_HEADERS)[]
+    ).forEach((key, index) => {
+      const col = index + 1;
+      sheet.getColumn(col).width = key === 'serial' ? 30 : 22;
+      sheet.getColumn(col).numFmt = '@';
+      const cell = sheet.getCell(1, col);
+      cell.value = SERIAL_SHEET_HEADERS[key];
+      cell.font = { bold: true, color: { argb: 'FF111827' } };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFFEF3C7' },
+      };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FF9CA3AF' } } };
+      cell.note = ['Không bắt buộc', notes[key]].join('\n');
+    });
+    sheet.getRow(1).height = 24;
+
+    const nameOf = new Map(locations.map((l) => [l.id, l.name]));
+    serials.forEach((entry, index) => {
+      const row = sheet.getRow(index + 2);
+      row.getCell(1).value = entry.sku;
+      row.getCell(2).value = nameOf.get(entry.locationId) ?? '';
+      row.getCell(3).value = entry.serial;
+    });
   }
 
   /** Các cột "Tồn kho - <địa điểm>", nối sau các cột cố định. */
@@ -339,6 +402,7 @@ export class ProductImportService {
       'Mã hàng và SKU có thể bỏ trống để hệ thống tự sinh. Mã hàng, SKU và mã vạch không được trùng trong file và với mã đã có trong cửa hàng.',
       'File chỉ tạo hàng hóa mới: tên hàng hóa trùng với hàng đã có trong cửa hàng sẽ bị báo lỗi.',
       'Tồn kho: mỗi kho/chi nhánh có một cột "Tồn kho - <tên địa điểm>" (tiêu đề màu xanh lá) ở cuối trang. Ghi số lượng đang có của từng mặt hàng tại đó; bỏ trống = không có hàng. Mỗi địa điểm có số lượng sẽ có một phiếu điều chỉnh tồn kho đã hoàn tất, xem ở màn Điều chỉnh tồn kho. Không đổi tên tiêu đề các cột này. Cần quyền duyệt điều chỉnh tồn kho tại địa điểm đó.',
+      `Serial: đặt "Theo dõi serial" = ${YES} ở mặt hàng cần quản lý từng chiếc (chỉ hàng hóa). Tồn kho đầu kỳ của mặt hàng đó tự sinh mã <SKU>-U<số>. Nếu hàng đã có serial của hãng, điền ở trang "${SERIAL_SHEET}" - mỗi dòng gồm SKU, Kho, Serial của một chiếc, ví dụ: BAN-SOI-NAU | Kho Hà Nội | SN-A001. Số serial không được vượt tồn kho của mặt hàng tại kho đó; ít hơn thì các chiếc còn lại tự sinh mã. Serial không trùng nhau và không trùng serial đã có trong cửa hàng. Mã tự sinh không sửa được về sau, nên cần serial của hãng thì phải điền ngay lúc nhập. Trang "${SERIAL_SHEET}" chỉ dành cho mặt hàng nhập trong file này.`,
       'Combo không nhập được bằng file - hãy tạo combo trên màn hình hàng hóa.',
       'File không có cột ảnh: sau khi nhập, thêm ảnh cho hàng hóa và từng mặt hàng trên màn hình hàng hóa.',
       `Tối đa ${MAX_IMPORT_ROWS} dòng, file .xlsx không quá ${MAX_IMPORT_BYTES / 1024 / 1024}MB.`,
@@ -505,10 +569,15 @@ export class ProductImportService {
     actor: AuthUser | null = null,
   ): Promise<ImportResult> {
     const locations = await this.stockLocations(tenantId);
-    const rows = await this.readFile(file, locations);
+    const { rows, serialRows } = await this.readFile(file, locations);
 
-    const lookups = await this.loadLookups(tenantId, rows);
-    const { products, errors } = parseImportRows(rows, lookups);
+    const lookups = await this.loadLookups(
+      tenantId,
+      rows,
+      serialRows,
+      locations,
+    );
+    const { products, errors } = parseImportRows(rows, lookups, serialRows);
     if (errors.length > 0) throw this.rowsInvalid(errors);
 
     // Kiểm lại bằng DTO của form.
@@ -539,12 +608,23 @@ export class ProductImportService {
       products.map((product) => product.dto),
       actorId,
       async (tx, itemIds) => {
+        // Bật theo dõi serial trước khi ghi tồn: tồn đầu kỳ của SKU đã theo dõi sinh chiếc ngay.
+        const trackedIds = products.flatMap((product, p) =>
+          itemIds[p].filter((_, i) => product.itemTracked[i]),
+        );
+        if (trackedIds.length > 0) {
+          await tx.productItem.updateMany({
+            where: { tenantId, id: { in: trackedIds } },
+            data: { trackingMode: TrackingMode.SERIAL },
+          });
+        }
         const lines = products.flatMap((product, p) =>
           product.itemStock.flatMap((stock, i) =>
-            stock.map(({ locationId, quantity }) => ({
+            stock.map(({ locationId, quantity, serials }) => ({
               locationId,
               productItemId: itemIds[p][i],
               quantity,
+              manufacturerSerials: serials,
             })),
           ),
         );
@@ -598,7 +678,7 @@ export class ProductImportService {
   private async readFile(
     file: Express.Multer.File | undefined,
     locations: StockLocation[],
-  ): Promise<ImportRow[]> {
+  ): Promise<{ rows: ImportRow[]; serialRows: SerialRow[] }> {
     if (!file?.buffer?.length) {
       throw fileInvalid('Chưa chọn file');
     }
@@ -721,6 +801,62 @@ export class ProductImportService {
         `File có ${rows.length} dòng, tối đa ${MAX_IMPORT_ROWS} dòng mỗi lần nhập - chia nhỏ file`,
       );
     }
+    return {
+      rows,
+      serialRows: this.readSerialSheet(workbook.getWorksheet(SERIAL_SHEET)),
+    };
+  }
+
+  /** Trang "Serial" (tuỳ chọn): nhận cột theo tiêu đề, bỏ dòng trống. Thiếu cột là lỗi file. */
+  private readSerialSheet(sheet: ExcelJS.Worksheet | undefined): SerialRow[] {
+    if (!sheet) return [];
+    const columnAt = new Map<number, keyof typeof SERIAL_SHEET_HEADERS>();
+    const byHeader = new Map(
+      (
+        Object.entries(SERIAL_SHEET_HEADERS) as [
+          keyof typeof SERIAL_SHEET_HEADERS,
+          string,
+        ][]
+      ).map(([key, header]) => [headerKey(header), key] as const),
+    );
+    sheet.getRow(1).eachCell((cell, col) => {
+      const key = byHeader.get(headerKey(textOf(cellValue(cell))));
+      if (key && ![...columnAt.values()].includes(key)) columnAt.set(col, key);
+    });
+    const rows: SerialRow[] = [];
+    sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+      if (rowNumber === 1) return;
+      const values = { sku: '', location: '', serial: '' };
+      for (const [col, key] of columnAt) {
+        values[key] = textOf(cellValue(row.getCell(col)));
+      }
+      if (values.sku || values.location || values.serial) {
+        rows.push({ rowNumber, ...values });
+      }
+    });
+    if (rows.length === 0) return [];
+    const missing = Object.entries(SERIAL_SHEET_HEADERS).filter(
+      ([key]) =>
+        ![...columnAt.values()].includes(
+          key as keyof typeof SERIAL_SHEET_HEADERS,
+        ),
+    );
+    if (missing.length > 0) {
+      throw new BadRequestException({
+        code: ErrorCode.PRODUCT_IMPORT_FILE_INVALID,
+        message: 'The import file does not match the template',
+        errors: missing.map(([, header]) => ({
+          row: 1,
+          column: `${header} (trang ${SERIAL_SHEET})`,
+          message: `Thiếu cột "${header}" ở trang "${SERIAL_SHEET}" - hãy dùng file mẫu tải từ hệ thống`,
+        })) satisfies ImportError[],
+      });
+    }
+    if (rows.length > MAX_SERIAL_ROWS) {
+      throw fileInvalid(
+        `Trang "${SERIAL_SHEET}" có ${rows.length} dòng, tối đa ${MAX_SERIAL_ROWS} dòng mỗi lần nhập - chia nhỏ file`,
+      );
+    }
     return rows;
   }
 
@@ -728,6 +864,8 @@ export class ProductImportService {
   private async loadLookups(
     tenantId: string,
     rows: ImportRow[],
+    serialRows: SerialRow[],
+    locations: StockLocation[],
   ): Promise<ImportLookups> {
     const skus = unique(
       rows.map((row) => textOf(row.cells.sku)).filter(Boolean),
@@ -746,6 +884,7 @@ export class ProductImportService {
       takenSkus,
       takenCodes,
       takenBarcodes,
+      takenSerials,
     ] = await Promise.all([
       this.categoryLabels(tenantId),
       this.prisma.brand.findMany({
@@ -772,6 +911,10 @@ export class ProductImportService {
         where: { tenantId, barcode: { in: barcodes } },
         select: { barcode: true },
       }),
+      this.takenSerials(
+        tenantId,
+        serialRows.map((row) => row.serial.replace(/\s+/g, '')),
+      ),
     ]);
 
     return {
@@ -795,7 +938,24 @@ export class ProductImportService {
           .map((row) => row.barcode)
           .filter((code): code is string => !!code),
       ),
+      locations: buildNameIndex(
+        locations.map((l) => ({ id: l.id, names: [l.name] })),
+      ),
+      takenSerials,
     };
+  }
+
+  /** Serial trong file đã có trên chiếc khác của cửa hàng (so viết thường, như chỉ mục duy nhất). */
+  private async takenSerials(
+    tenantId: string,
+    serials: string[],
+  ): Promise<Set<string>> {
+    const lowered = unique(serials.filter(Boolean).map((s) => s.toLowerCase()));
+    if (lowered.length === 0) return new Set();
+    const rows = await this.prisma.$queryRaw<{ serial_code: string }[]>`
+      SELECT serial_code FROM stock_units
+      WHERE tenant_id = ${tenantId} AND lower(serial_code) = ANY(${lowered}::text[])`;
+    return new Set(rows.map((r) => r.serial_code.toLowerCase()));
   }
 
   /** Mọi danh mục của cửa hàng kèm đường dẫn "Cha > Con" - nạp một lần, đi cây trong bộ nhớ. */

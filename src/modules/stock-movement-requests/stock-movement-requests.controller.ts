@@ -14,6 +14,7 @@ import {
   CreateStockMovementDto,
   QueryStockMovementDto,
   ReceiveMovementDto,
+  ShipMovementDto,
   UpdateMovementDetailsDto,
 } from './dto/stock-movement.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -83,8 +84,12 @@ export class StockMovementController {
   @Permissions('stock_movement', 'approve')
   @Patch(':id/ship')
   @EmitsChange(StockMovementChanges.shipped)
-  ship(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.ship(user, id);
+  ship(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ShipMovementDto,
+  ) {
+    return this.service.ship(user, id, dto);
   }
 
   /** → RECEIVED. Hàng về, và phiếu nhập ghi nhận công nợ NCC. */

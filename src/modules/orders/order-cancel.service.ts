@@ -15,7 +15,11 @@ import {
   OrderItemStatus,
   OrderStatus,
 } from '../../common/constants/order-status';
-import { recordRefundPayment, resolveRefund } from './order-refund';
+import {
+  assertRefundCovered,
+  recordRefundPayment,
+  resolveRefund,
+} from './order-refund';
 import { lockOrder } from './order-lock';
 import { postOtherIncome } from './sales-journal';
 import { SalesJournalSource } from '../../common/constants/sales-journal';
@@ -32,6 +36,8 @@ import { ErrorCode } from '../../common/errors/error-codes';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { OrderEventType } from '../../common/constants/order-event-type';
 import { recordOrderEvent, userActor } from './order-events';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { InventoryRefType } from '../../common/constants/inventory-ledger';
 
 const LOCKING_FULFILLMENT_STATUSES: readonly string[] = [
   FulfillmentStatus.PACKED,
@@ -54,6 +60,7 @@ export class OrderCancelService {
     private readonly inventory: InventoryService,
     private readonly orders: OrderService,
     private readonly invoices: InvoiceService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   async cancel(
@@ -134,6 +141,10 @@ export class OrderCancelService {
         dto.refundAmount,
         dto.refundMethod,
       );
+      // Khoá két trước khi đụng tồn kho, xem `assertDrawerCovers`.
+      if (refund) {
+        await assertRefundCovered(tx, order, refund.amount, refund.method);
+      }
       // Chiếm đơn theo trạng thái vừa đọc để tránh chạy đua.
       const claimed = await tx.order.updateMany({
         where: {
@@ -162,9 +173,24 @@ export class OrderCancelService {
       // Đơn hủy được chưa bao giờ COMPLETED nên hóa đơn chưa phát hành: chỉ cần thu hồi.
       await this.invoices.voidPending(tx, id);
 
+      const serialItems = await this.units.serialItemIds(
+        tx,
+        tenantId,
+        [...labels.values()].map((l) => l.productItemId),
+      );
       for (const fulfillment of order.fulfillments) {
         for (const item of fulfillment.items) {
           const line = labels.get(item.orderItemId)!;
+          // Chiếc đã đóng gói của dòng về lại IN_STOCK.
+          if (serialItems.has(line.productItemId)) {
+            await this.units.unpack(tx, {
+              tenantId,
+              orderItemId: item.orderItemId,
+              locationId: fulfillment.locationId,
+              ref: { type: InventoryRefType.ORDER, id },
+              actorId: user.userId,
+            });
+          }
           await this.inventory.releaseLockedStock(tx, {
             tenantId,
             locationId: fulfillment.locationId,

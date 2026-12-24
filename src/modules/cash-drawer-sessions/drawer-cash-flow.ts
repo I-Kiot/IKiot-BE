@@ -65,7 +65,8 @@ function row(
   category: CashFlowCategory,
   fund: CashFlowFund,
   amount: number,
-  at: Date,
+  /** Bỏ trống thì lấy giờ ghi mặc định, như mọi dòng thu chi khác. */
+  at: Date | undefined,
   description: string,
 ): Prisma.CashFlowCreateManyInput {
   return {
@@ -89,7 +90,7 @@ function transferRows(
   from: CashFlowFund,
   to: CashFlowFund,
   amount: number,
-  at: Date,
+  at: Date | undefined,
   description: { out: string; in: string },
 ): Prisma.CashFlowCreateManyInput[] {
   return [
@@ -146,6 +147,27 @@ export async function bookOpening(
     );
   }
   if (rows.length > 0) await tx.cashFlow.createMany({ data: rows });
+}
+
+/** Chủ đưa thêm tiền vào két đang mở (2026-12-20): chuyển quỹ Chủ → Két, không phải doanh thu. */
+export async function bookTopUp(
+  tx: Tx,
+  ctx: DrawerFlowContext,
+  input: { amount: number; reason: string },
+): Promise<void> {
+  await tx.cashFlow.createMany({
+    data: transferRows(
+      ctx,
+      CashFlowFund.OWNER,
+      CashFlowFund.DRAWER,
+      input.amount,
+      undefined,
+      {
+        out: `Chủ đưa thêm tiền vào két: ${input.reason}`,
+        in: `Nạp thêm tiền vào két: ${input.reason}`,
+      },
+    ),
+  });
 }
 
 /** Ghi sổ lúc chốt két, trong transaction chốt phiên. */

@@ -11,7 +11,7 @@ export type PaymentMethod = (typeof PaymentMethod)[keyof typeof PaymentMethod];
 
 export const PAYMENT_METHODS: readonly string[] = Object.values(PaymentMethod);
 
-/** Loại khoản thanh toán: cọc, phần còn lại, trả một lần, hoàn tiền. */
+/** Loại khoản thanh toán: cọc, phần còn lại, trả một lần, hoàn tiền, thu nợ. */
 export const PaymentKind = {
   FULL: 'FULL',
   DEPOSIT: 'DEPOSIT',
@@ -19,6 +19,8 @@ export const PaymentKind = {
   REFUND: 'REFUND',
   /** Tiền thối khi bán tại quầy, tính như tiền ra. */
   CHANGE: 'CHANGE',
+  /** Thu nợ của đơn công nợ sau khi giao, tính như tiền vào. */
+  DEBT: 'DEBT',
 } as const;
 
 export type PaymentKind = (typeof PaymentKind)[keyof typeof PaymentKind];

@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { TenantSelfService } from './tenant-self.service';
 import { TenantService } from './tenants.service';
 
@@ -31,23 +31,35 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
     notify: jest.Mock;
     notifySystem: jest.Mock;
   };
+  let sepaySync: { syncQuietly: jest.Mock };
   let service: TenantSelfService;
 
   beforeEach(() => {
     prisma = {
       tenant: {
         findUnique: jest.fn().mockResolvedValue(row()),
+        // Kiểm số tài khoản đã thuộc shop khác chưa.
+        findFirst: jest.fn().mockResolvedValue(null),
         update: jest
           .fn()
           .mockImplementation(({ data }) => Promise.resolve(row({ ...data }))),
       },
+      tenantBankingChange: { create: jest.fn().mockResolvedValue({}) },
+      order: { count: jest.fn().mockResolvedValue(0) },
+      payment: { count: jest.fn().mockResolvedValue(0) },
     };
+    prisma.$transaction = jest.fn().mockImplementation((fn) => fn(prisma));
     notifications = {
       tenantOwners: jest.fn().mockResolvedValue(['O1', 'O2']),
       notify: jest.fn().mockResolvedValue({ notified: 2 }),
       notifySystem: jest.fn().mockResolvedValue({ notified: 1 }),
     };
-    service = new TenantSelfService(prisma, notifications as never);
+    sepaySync = { syncQuietly: jest.fn().mockResolvedValue(undefined) };
+    service = new TenantSelfService(
+      prisma,
+      notifications as never,
+      sepaySync as never,
+    );
   });
 
   describe('findMine', () => {
@@ -80,10 +92,10 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
 
   describe('updateMine', () => {
     it('UTC011: updating plain fields sends no notification', async () => {
-      await service.updateMine('T1', {
+      await service.updateMine('T1', 'U1', {
         name: 'Cua hang moi',
         phoneNumber: '0912345678',
-      } as never);
+      });
       expect(prisma.tenant.update.mock.calls[0][0].data).toEqual(
         expect.objectContaining({ name: 'Cua hang moi' }),
       );
@@ -93,9 +105,9 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
       expect(notifications.notifySystem).not.toHaveBeenCalled();
     });
     it('UTC012: a changed bank account notifies the operators', async () => {
-      await service.updateMine('T1', {
+      await service.updateMine('T1', 'U1', {
         banking: { accountNumber: '222', bankName: 'ABC', accountName: 'A' },
-      } as never);
+      });
       expect(prisma.tenant.update.mock.calls[0][0].data).toEqual(
         expect.objectContaining({ bankingAccountNumber: '222' }),
       );
@@ -105,28 +117,26 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
       );
     });
     it('UTC013: an unchanged bank account sends nothing', async () => {
-      await service.updateMine('T1', {
+      await service.updateMine('T1', 'U1', {
         banking: { accountNumber: '111', bankName: 'ABC', accountName: 'A' },
-      } as never);
+      });
       expect(notifications.notifySystem).not.toHaveBeenCalled();
     });
-    it('UTC014: an account without a bank name is not worth announcing', async () => {
-      prisma.tenant.findUnique.mockResolvedValue(
-        row({
-          bankingAccountNumber: null,
-          bankingBankName: null,
-          bankingAccountName: null,
-        }),
-      );
-      await service.updateMine('T1', {
+    it('UTC014: an account without a bank name is refused, nothing is written', async () => {
+      // Ba ô ngân hàng phải đủ cả ba (classifyBankingInput); thiếu một ô là 400.
+      const run = service.updateMine('T1', 'U1', {
         banking: { accountNumber: '222', bankName: null, accountName: 'A' },
-      } as never);
-      expect(prisma.tenant.update).toHaveBeenCalled();
+      });
+      await expect(run).rejects.toThrow(BadRequestException);
+      await run.catch((error) =>
+        expect(bodyOf(error).code).toBe('TENANT_BANKING_INCOMPLETE'),
+      );
+      expect(prisma.tenant.update).not.toHaveBeenCalled();
       expect(notifications.notifySystem).not.toHaveBeenCalled();
     });
     it('UTC015: an unknown tenant', async () => {
       prisma.tenant.findUnique.mockResolvedValue(null);
-      const run = service.updateMine('missing', { name: 'x' } as never);
+      const run = service.updateMine('missing', 'U1', { name: 'x' });
       await expect(run).rejects.toThrow(NotFoundException);
       await run.catch((error) =>
         expect(bodyOf(error).code).toBe('TENANT_NOT_FOUND'),
@@ -137,24 +147,27 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
 
   describe('updateBanking', () => {
     it('UTC016: a new account notifies the operators', async () => {
-      await service.updateBanking('T1', {
+      await service.updateBanking('T1', 'U1', {
         accountNumber: '333',
         bankName: 'XYZ',
         accountName: 'B',
-      } as never);
+      });
+      // Đổi số tài khoản thì gỡ liên kết SePay cũ.
       expect(prisma.tenant.update.mock.calls[0][0].data).toEqual({
         bankingAccountNumber: '333',
         bankingBankName: 'XYZ',
         bankingAccountName: 'B',
+        bankingSepayLinkedAt: null,
+        bankingSepayWebhookApiKey: null,
       });
       expect(notifications.notifySystem).toHaveBeenCalledTimes(1);
     });
     it('UTC017: the same account again sends nothing', async () => {
-      await service.updateBanking('T1', {
+      await service.updateBanking('T1', 'U1', {
         accountNumber: '111',
         bankName: 'ABC',
         accountName: 'A',
-      } as never);
+      });
       expect(notifications.notifySystem).not.toHaveBeenCalled();
     });
   });
@@ -162,13 +175,17 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
   describe('setSepayKey', () => {
     it('UTC018: stores the key and tells every owner', async () => {
       prisma.tenant.findUnique.mockResolvedValue({ id: 'T1' });
-      await expect(service.setSepayKey('T1', 'key-123')).resolves.toEqual({
-        message: 'SePay key saved',
-      });
-      expect(prisma.tenant.update).toHaveBeenCalledWith({
-        where: { id: 'T1' },
-        data: { bankingSepayWebhookApiKey: 'key-123' },
-      });
+      await expect(service.setSepayKey('T1', 'U1', 'key-123')).resolves.toEqual(
+        {
+          message: 'SePay key saved',
+        },
+      );
+      expect(prisma.tenant.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'T1' },
+          data: { bankingSepayWebhookApiKey: 'key-123' },
+        }),
+      );
       expect(notifications.notify).toHaveBeenCalledWith(
         expect.objectContaining({
           tenantId: 'T1',
@@ -180,7 +197,7 @@ describe('Excel sheet Tenants - TenantSelfService', () => {
     });
     it('UTC019: an unknown tenant stores nothing', async () => {
       prisma.tenant.findUnique.mockResolvedValue(null);
-      const run = service.setSepayKey('missing', 'key-123');
+      const run = service.setSepayKey('missing', 'U1', 'key-123');
       await expect(run).rejects.toThrow(NotFoundException);
       await run.catch((error) =>
         expect(bodyOf(error).code).toBe('TENANT_NOT_FOUND'),

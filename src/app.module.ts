@@ -1,6 +1,12 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottlerModule } from '@nestjs/throttler';
+import {
+  AppThrottlerGuard,
+  DEFAULT_LIMIT,
+  THROTTLE_TTL_MS,
+} from './common/throttle/throttle';
 import {
   APP_FILTER,
   APP_GUARD,
@@ -30,6 +36,8 @@ import { SepayTransactionModule } from './modules/sepay-transactions/sepay-trans
 import { CategoryModule } from './modules/categories/categories.module';
 import { CustomerModule } from './modules/customers/customers.module';
 import { HolidayModule } from './modules/holidays/holidays.module';
+import { StockUnitsModule } from './modules/stock-units/stock-units.module';
+import { WarehouseLayoutsModule } from './modules/warehouse-layouts/warehouse-layouts.module';
 import { InventoryModule } from './modules/inventories/inventories.module';
 import { NotificationModule } from './modules/notifications/notifications.module';
 import { OrderModule } from './modules/orders/orders.module';
@@ -60,6 +68,14 @@ import { SentryModule } from '@sentry/nestjs/setup';
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
+    // Giới hạn tần suất gọi API; mức riêng từng route đặt bằng @Throttle.
+    ThrottlerModule.forRoot({
+      throttlers: [
+        { name: 'default', ttl: THROTTLE_TTL_MS, limit: DEFAULT_LIMIT },
+      ],
+      // Test e2e gọi HTTP dồn dập từ một IP; hành vi chặn đã có unit test riêng.
+      skipIf: () => process.env.NODE_ENV === 'test',
+    }),
     DiscoveryModule,
     PrismaModule,
     RedisModule,
@@ -76,6 +92,8 @@ import { SentryModule } from '@sentry/nestjs/setup';
     CategoryModule,
     CustomerModule,
     HolidayModule,
+    WarehouseLayoutsModule,
+    StockUnitsModule,
     InventoryModule,
     NotificationModule,
     OrderModule,
@@ -108,6 +126,8 @@ import { SentryModule } from '@sentry/nestjs/setup';
     // Thứ tự quan trọng: JwtAuthGuard phải điền request.user trước khi PermissionsGuard đọc.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
+    // Sau JwtAuthGuard để đếm theo user đã xác thực.
+    { provide: APP_GUARD, useClass: AppThrottlerGuard },
     // Đăng ký đầu tiên để bọc ngoài cùng, AuditInterceptor vẫn thấy body đăng nhập thô.
     { provide: APP_INTERCEPTOR, useClass: ResponseEnvelopeInterceptor },
     // Mô tả audit theo từng domain lấy từ provider @AuditTemplate(); interceptor này giữ tính chung.

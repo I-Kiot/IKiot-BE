@@ -6,7 +6,11 @@ import {
   PaymentMethod,
   PaymentRecordStatus,
 } from '../../common/constants/payment-method';
+import { PaymentTerms } from '../../common/constants/customer-debt';
+import { SalesJournalEntryType } from '../../common/constants/sales-journal';
+import { refundableFor } from '../customers/customer-debt.service';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { assertDrawerCovers } from '../cash-drawer-sessions/drawer-balance';
 import { writePaymentCashFlow } from './order-cash-flow';
 import { toDong } from '../../common/utils/money';
 import type { AuthUser } from '../../common/types/auth-user.type';
@@ -24,6 +28,21 @@ import {
   type DerivedPayment,
 } from './payment-status';
 
+/** Két của chi nhánh bán phải đủ cho khoản hoàn tiền mặt; chuyển khoản thì không liên quan tới két. */
+export async function assertRefundCovered(
+  tx: Prisma.TransactionClient,
+  order: { tenantId: string; branchId: string },
+  amount: number,
+  method: string | undefined,
+): Promise<void> {
+  if (method !== PaymentMethod.CASH) return;
+  await assertDrawerCovers(tx, {
+    tenantId: order.tenantId,
+    branchId: order.branchId,
+    amount,
+  });
+}
+
 /** Ghi khoản hoàn tiền và dòng chi; bên gọi tự đồng bộ trạng thái và ghi sự kiện. */
 export async function recordRefundPayment(
   tx: Prisma.TransactionClient,
@@ -39,6 +58,8 @@ export async function recordRefundPayment(
   },
 ): Promise<{ id: string }> {
   const { order, now } = input;
+  // Hoàn tiền mặt lấy từ két chi nhánh của đơn: két phải đang mở và đủ tiền.
+  await assertRefundCovered(tx, order, input.amount, input.method);
   const payment = await tx.payment.create({
     data: {
       tenantId: order.tenantId,
@@ -96,6 +117,7 @@ const REFUNDABLE_KINDS: readonly string[] = [
   PaymentKind.DEPOSIT,
   PaymentKind.BALANCE,
   PaymentKind.FULL,
+  PaymentKind.DEBT,
 ];
 
 /** Số hoàn khi huỷ do người huỷ chọn, từ 0 tới toàn bộ số đang giữ. */
@@ -181,6 +203,7 @@ export async function recordRefund(
     select: {
       grandTotal: true,
       depositAmount: true,
+      paymentTerms: true,
       payments: {
         select: {
           id: true,
@@ -194,7 +217,25 @@ export async function recordRefund(
     },
   });
   const before = derivePaymentStatus(row.grandTotal, paymentRowsOf(row));
-  const max = input.cap === 'EXCESS' ? before.overpaidBy : before.net;
+  let max = input.cap === 'EXCESS' ? before.overpaidBy : before.net;
+  // Đơn công nợ chỉ hoàn phần khách trả dư so với doanh thu ròng (trả hàng đã giảm nợ trước).
+  if (row.paymentTerms === PaymentTerms.CREDIT) {
+    const netRevenue = await tx.salesJournalEntry.aggregate({
+      where: {
+        orderId: order.id,
+        entryType: {
+          in: [SalesJournalEntryType.SALE, SalesJournalEntryType.RETURN],
+        },
+      },
+      _sum: { totalAmount: true },
+    });
+    const refundable = refundableFor({
+      paymentTerms: row.paymentTerms,
+      net: before.net,
+      netRevenue: toDong(netRevenue._sum.totalAmount ?? 0),
+    });
+    if (refundable !== null) max = Math.min(max, refundable);
+  }
   const origin = row.payments
     .filter(
       (p) =>
@@ -248,10 +289,20 @@ export function refundSuggestionOf(input: {
   shippingFee: number;
   received: number;
   refunded: number;
+  /** Phần trả hàng trừ vào nợ đơn công nợ (0 với đơn thường). */
+  debtOffset?: number;
+  /** Đơn công nợ: trần hoàn là phần trả dư; đơn thường không truyền. */
+  refundable?: number | null;
 }) {
+  // Đơn công nợ: trần = phần khách trả dư sau khi trả hàng giảm nợ.
+  const cap =
+    input.refundable === null || input.refundable === undefined
+      ? input.held
+      : Math.min(input.held, input.refundable);
   return {
-    suggested: Math.max(0, Math.min(input.held, input.goodsValue)),
-    max: Math.max(0, input.held),
+    suggested: Math.max(0, Math.min(cap, input.goodsValue)),
+    max: Math.max(0, cap),
+    debtOffset: input.debtOffset ?? 0,
     goodsValue: input.goodsValue,
     shippingFee: input.shippingFee,
     received: input.received,

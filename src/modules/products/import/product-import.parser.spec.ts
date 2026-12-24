@@ -20,6 +20,11 @@ const lookups = (over: Partial<ImportLookups> = {}): ImportLookups => ({
   takenSkus: new Set(),
   takenProductCodes: new Set(),
   takenBarcodes: new Set(),
+  locations: buildNameIndex([
+    { id: 'loc-hn', names: ['Kho Hà Nội'] },
+    { id: 'loc-hcm', names: ['Chi nhánh HCM'] },
+  ]),
+  takenSerials: new Set(),
   ...over,
 });
 
@@ -499,6 +504,152 @@ describe('parseImportRows', () => {
       expect(errors).toEqual([
         { row: 2, column: HN, message: containing('Dịch vụ không có tồn kho') },
       ]);
+    });
+  });
+  describe('serials', () => {
+    const HN = 'Tồn kho - CN Hà Nội';
+    const tracked = (
+      over: ImportRow['cells'] = {},
+      // null = không điền tồn (truyền undefined sẽ lấy mặc định 3).
+      stock: number | null = 3,
+    ): ImportRow => ({
+      ...row({
+        name: 'Tủ lạnh',
+        sku: 'TL-1',
+        retailPrice: 100,
+        costPrice: 50,
+        trackSerial: 'Có',
+        ...over,
+      }),
+      stock:
+        stock === null
+          ? []
+          : [{ header: HN, locationId: 'loc-hn', value: stock }],
+    });
+    const serial = (
+      rowNumber: number,
+      serial: string,
+      sku = 'TL-1',
+      location = 'Kho Hà Nội',
+    ) => ({
+      rowNumber,
+      sku,
+      location,
+      serial,
+    });
+
+    it('marks tracked SKUs and hands the listed serials to the stock line', () => {
+      const { products, errors } = parseImportRows([tracked()], lookups(), [
+        serial(2, 'SN-A1'),
+        serial(3, ' sn-a2 '),
+      ]);
+      expect(errors).toEqual([]);
+      expect(products[0].itemTracked).toEqual([true]);
+      expect(products[0].itemStock[0]).toEqual([
+        { locationId: 'loc-hn', quantity: 3, serials: ['SN-A1', 'sn-a2'] },
+      ]);
+    });
+
+    it('leaves serials off when none are listed (all auto-generated)', () => {
+      const { products, errors } = parseImportRows([tracked()], lookups());
+      expect(errors).toEqual([]);
+      expect(products[0].itemStock[0]).toEqual([
+        { locationId: 'loc-hn', quantity: 3 },
+      ]);
+    });
+
+    it('refuses tracking a service', () => {
+      const { errors } = parseImportRows(
+        [tracked({ productType: 'Dịch vụ' }, null)],
+        lookups(),
+      );
+      expect(errors).toEqual([
+        { row: 2, column: 'Theo dõi serial', message: containing('Dịch vụ') },
+      ]);
+    });
+
+    it('refuses a Có/Không it cannot read', () => {
+      const { errors } = parseImportRows(
+        [tracked({ trackSerial: 'maybe' })],
+        lookups(),
+      );
+      expect(errors).toEqual([
+        { row: 2, column: 'Theo dõi serial', message: containing('Chỉ nhận') },
+      ]);
+    });
+
+    it('refuses more serials than the stock at that location', () => {
+      const { errors } = parseImportRows([tracked({}, 2)], lookups(), [
+        serial(2, 'A'),
+        serial(3, 'B'),
+        serial(4, 'C'),
+      ]);
+      expect(errors).toEqual([
+        {
+          row: 4,
+          column: 'Serial (trang Serial)',
+          message: containing('tồn kho tại "Kho Hà Nội" chỉ 2'),
+        },
+      ]);
+    });
+
+    it('asks for stock when serials name a location with none', () => {
+      const { errors } = parseImportRows([tracked()], lookups(), [
+        serial(2, 'A', 'TL-1', 'Chi nhánh HCM'),
+      ]);
+      expect(errors).toEqual([
+        {
+          row: 2,
+          column: 'Serial (trang Serial)',
+          message: containing('chưa có tồn kho'),
+        },
+      ]);
+    });
+
+    it('refuses serials for a SKU that is not tracked, unknown, or already in the shop', () => {
+      const { errors } = parseImportRows(
+        [tracked({ trackSerial: 'Không' })],
+        lookups({ takenSkus: new Set(['OLD-1']) }),
+        [serial(2, 'A'), serial(3, 'B', 'NOPE'), serial(4, 'C', 'OLD-1')],
+      );
+      expect(errors.map((e) => [e.row, e.message])).toEqual([
+        [2, containing('chưa bật "Theo dõi serial"')],
+        [3, containing('không có ở trang Hàng hóa')],
+        [4, containing('đã có trong cửa hàng')],
+      ]);
+    });
+
+    it('refuses duplicates in the file (any case) and serials already in the shop', () => {
+      const { errors } = parseImportRows(
+        [tracked()],
+        lookups({ takenSerials: new Set(['sn-old']) }),
+        [serial(2, 'SN-A'), serial(3, 'sn-a'), serial(4, 'SN-OLD')],
+      );
+      expect(errors.map((e) => [e.row, e.message])).toEqual([
+        [3, containing('trùng với dòng 2')],
+        [4, containing('đã có trên một chiếc hàng khác')],
+      ]);
+    });
+
+    it('refuses an unknown location and an over-long serial', () => {
+      const { errors } = parseImportRows([tracked()], lookups(), [
+        serial(2, 'A', 'TL-1', 'Kho Mars'),
+        serial(3, 'x'.repeat(65)),
+      ]);
+      expect(errors.map((e) => [e.row, e.message])).toEqual([
+        [2, containing('Không có kho/chi nhánh "Kho Mars"')],
+        [3, containing('dài quá')],
+      ]);
+    });
+
+    it('finds a SKU by product code when the SKU cell is blank', () => {
+      const { products, errors } = parseImportRows(
+        [tracked({ sku: undefined, productCode: 'SP9' })],
+        lookups(),
+        [serial(2, 'A', 'SP9')],
+      );
+      expect(errors).toEqual([]);
+      expect(products[0].itemStock[0][0].serials).toEqual(['A']);
     });
   });
 });

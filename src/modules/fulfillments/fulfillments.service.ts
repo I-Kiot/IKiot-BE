@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -6,7 +7,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
 import type { AuthUser } from '../../common/types/auth-user.type';
-import type { OrderItem } from '../../../generated/prisma/client';
+import type { OrderItem, Prisma } from '../../../generated/prisma/client';
 import { PackOrderDto } from '../orders/dto/pack-order.dto';
 import { requireTenantId } from '../../common/utils/tenant-scope';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -27,6 +28,19 @@ import {
 } from '../orders/order-handler';
 import { OrderEventType } from '../../common/constants/order-event-type';
 import { recordOrderEvent, userActor } from '../orders/order-events';
+import {
+  StockUnitLedger,
+  type UnitPick,
+} from '../stock-units/stock-unit-ledger.service';
+import { InventoryRefType } from '../../common/constants/inventory-ledger';
+
+/** Một chiếc đã đóng gói, trả về cho màn hình đóng gói. */
+export interface PackedUnitView {
+  orderItemId: string;
+  serialCode: string;
+  /** true = không ai quét, hệ thống tự gán. */
+  autoAssigned: boolean;
+}
 
 /** Đóng gói đơn: tạo fulfillment, thùng, khoá hàng tại kho xuất. */
 
@@ -35,6 +49,7 @@ export class FulfillmentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly inventory: InventoryService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Kho xuất của các dòng. */
@@ -94,6 +109,108 @@ export class FulfillmentService {
     });
   }
 
+  /**
+   * SKU theo dõi từng chiếc: serial quét lúc đóng gói là tuỳ chọn, chiếc chưa quét hệ thống tự gán (FIFO theo lô).
+   * Hai lượt: mọi serial đã quét của cả đơn được giữ trước, rồi mới tự gán phần thiếu. Một lượt theo từng dòng thì
+   * phần tự gán của dòng trước có thể lấy mất chiếc người dùng đã quét cho dòng sau cùng SKU (dòng lẻ và thành phần
+   * combo), và cả đơn bị từ chối vì một serial hợp lệ.
+   */
+  private async packUnits(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    orderId: string,
+    actorId: string,
+    lines: OrderItem[],
+    locationId: string,
+    dto: PackOrderDto,
+  ): Promise<PackedUnitView[]> {
+    const serialItems = await this.units.serialItemIds(
+      tx,
+      tenantId,
+      lines.map((l) => l.productItemId),
+    );
+    const scanned = new Map<string, string[]>();
+    for (const u of dto.units ?? []) {
+      const line = lines.find((l) => l.id === u.orderItemId);
+      if (!line || !serialItems.has(line.productItemId)) {
+        throw new BadRequestException({
+          code: ErrorCode.BAD_REQUEST,
+          message: `Line ${u.orderItemId} is not a serial-tracked line of this order`,
+        });
+      }
+      const codes = u.serials.map((s) => s.trim()).filter(Boolean);
+      scanned.set(line.id, [...(scanned.get(line.id) ?? []), ...codes]);
+    }
+    // Một serial chỉ thuộc một dòng; trong một dòng `takeUnits` tự bắt trùng.
+    const owner = new Map<string, string>();
+    for (const [lineId, codes] of scanned) {
+      for (const code of codes) {
+        const other = owner.get(code);
+        if (other !== undefined && other !== lineId) {
+          throw new BadRequestException({
+            code: ErrorCode.STOCK_UNIT_DUPLICATE_IN_REQUEST,
+            message: `Serial ${code} was scanned on two lines`,
+          });
+        }
+        owner.set(code, lineId);
+      }
+    }
+
+    const serialLines = lines.filter((l) => serialItems.has(l.productItemId));
+    const labelOf = (l: OrderItem) => l.sku ?? l.productName ?? l.id;
+    const ref = { type: InventoryRefType.ORDER, id: orderId };
+    const packed: PackedUnitView[] = [];
+    const packPick = async (line: OrderItem, pick: UnitPick) => {
+      await this.units.pack(tx, pick, line.id, { ref, actorId });
+      for (const u of pick.units) {
+        packed.push({
+          orderItemId: line.id,
+          serialCode: u.serialCode,
+          autoAssigned: !u.scanned,
+        });
+      }
+    };
+
+    // Lượt 1: đúng những chiếc đã quét.
+    for (const line of serialLines) {
+      const codes = scanned.get(line.id) ?? [];
+      if (codes.length === 0) continue;
+      if (codes.length > line.quantity) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_COUNT_EXCEEDS,
+          message: `More than ${line.quantity} serials for ${labelOf(line)}`,
+        });
+      }
+      const pick = await this.units.takeUnits(tx, {
+        tenantId,
+        productItemId: line.productItemId,
+        locationId,
+        quantity: codes.length,
+        serials: codes,
+        pool: 'SHELF',
+        orderItemId: line.id,
+        label: labelOf(line),
+      });
+      await packPick(line, pick);
+    }
+    // Lượt 2: phần chưa quét, hệ thống tự gán. Chiếc vừa quét đã PACKED nên không bị chọn lại.
+    for (const line of serialLines) {
+      const rest = line.quantity - (scanned.get(line.id)?.length ?? 0);
+      if (rest <= 0) continue;
+      const pick = await this.units.takeUnits(tx, {
+        tenantId,
+        productItemId: line.productItemId,
+        locationId,
+        quantity: rest,
+        pool: 'SHELF',
+        orderItemId: line.id,
+        label: labelOf(line),
+      });
+      await packPick(line, pick);
+    }
+    return packed;
+  }
+
   /** CONFIRMED → PACKED: khoá hàng, thiếu thì chặn cả đơn. */
   async packOrder(user: AuthUser, orderId: string, dto: PackOrderDto) {
     const tenantId = requireTenantId(user);
@@ -131,7 +248,7 @@ export class FulfillmentService {
     );
     const boxes = await this.boxesFor(lines);
 
-    const { fulfillmentId, crossings } = await this.prisma.$transaction(
+    const { fulfillmentId, units, crossings } = await this.prisma.$transaction(
       async (tx) => {
         // Chiếm đơn bằng một câu ghi có điều kiện.
         const claimed = await tx.order.updateMany({
@@ -207,8 +324,18 @@ export class FulfillmentService {
             label: l.sku ?? l.productName ?? l.id,
           })),
         );
+        const units = await this.packUnits(
+          tx,
+          tenantId,
+          order.id,
+          user.userId,
+          lines,
+          locationId,
+          dto,
+        );
         return {
           fulfillmentId: fulfillment.id,
+          units,
           crossings: locked.map(({ row, quantity }) =>
             this.inventory.lowStockCrossing(row, -quantity),
           ),
@@ -217,6 +344,7 @@ export class FulfillmentService {
     );
     // Sau commit: một đơn bị rollback không được để lại cảnh báo.
     await this.inventory.notifyLowStock(crossings);
-    return this.findPacked(tenantId, fulfillmentId);
+    // `units`: serial đã đóng theo dòng, để màn hình báo lại chiếc nào hệ thống tự gán.
+    return { ...(await this.findPacked(tenantId, fulfillmentId)), units };
   }
 }

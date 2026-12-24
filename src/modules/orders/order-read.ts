@@ -27,12 +27,13 @@ const BALANCE_PAYMENT_INCLUDE = {
   },
 } as const satisfies Prisma.Order$paymentsArgs;
 
-/** SKU của dòng đơn, kèm cờ sản xuất được. */
+/** SKU của dòng đơn, kèm cờ sản xuất được và cách theo dõi (SERIAL = quét được serial khi đóng gói). */
 const LINE_PRODUCT_ITEM_SELECT = {
   select: {
     id: true,
     sku: true,
     productName: true,
+    trackingMode: true,
     product: { select: { isManufacturable: true } },
   },
 } as const satisfies Prisma.ProductItemDefaultArgs;

@@ -1,4 +1,5 @@
 import { heldUndecidedOf } from './held-undecided';
+import type { LineSerial } from '../stock-units/line-serials';
 import { SalesJournalEntryType } from '../../common/constants/sales-journal';
 import { namedBranch } from '../../common/dto/location-ref.dto';
 import {
@@ -10,6 +11,7 @@ import {
   PaymentMethod,
   PaymentRecordStatus,
 } from '../../common/constants/payment-method';
+import { PaymentTerms } from '../../common/constants/customer-debt';
 import { sumDong, toDong } from '../../common/utils/money';
 import { personName } from '../../common/utils/user-profile';
 import { derivePaymentStatus, paymentRowsOf } from './payment-status';
@@ -65,6 +67,29 @@ export function toUserRef(user: UserRow | null): UserRef | null {
 }
 
 /** `grandTotal − deposit`: số shipper thu khi giao. Tính lúc đọc, không lưu (contract §6). */
+/** Hạn trả nợ (`YYYY-MM-DD`) và khối số nợ của đơn công nợ; đơn thường có `debt: null`. */
+export function debtViewOf(order: {
+  paymentTerms: string;
+  debtDueDate: Date | null;
+  debtAmount: Decimalish;
+  debtPaid: Decimalish;
+  debtReturned: Decimalish;
+  debtOutstanding: Decimalish;
+}) {
+  return {
+    debtDueDate: dateOnly(order.debtDueDate),
+    debt:
+      order.paymentTerms === PaymentTerms.CREDIT
+        ? {
+            amount: num(order.debtAmount),
+            paid: num(order.debtPaid),
+            returned: num(order.debtReturned),
+            outstanding: num(order.debtOutstanding),
+          }
+        : null,
+  };
+}
+
 export function amountDueOf(
   grandTotal: Decimalish,
   depositAmount: Decimalish | null,
@@ -143,11 +168,13 @@ function toLine(
     ...rest
   } = item;
   // Giữ dạng `productItem` cũ mà POS đang đọc.
-  const { product, ...productItemRef } = productItem;
+  const { product, trackingMode, ...productItemRef } = productItem;
   return {
     ...rest,
     productItem: productItemRef,
     isManufacturable: product.isManufacturable,
+    // SERIAL: dòng quét được serial lúc đóng gói (không bắt buộc, thiếu thì hệ thống tự gán).
+    trackingMode,
     listUnitPrice: num(listUnitPrice),
     unitPrice: num(unitPrice),
     unitCostPrice: numOrNull(unitCostPrice),
@@ -188,10 +215,13 @@ function toDetailLine(
   item: DetailLineRow,
   stockChecks: Map<string, StockCheck>,
   production: LineProductionMap,
+  serials: LineSerial[],
 ) {
   const { sourceLocation, customization, ...rest } = item;
   return {
     ...toLine(rest, stockChecks, production),
+    // Chiếc gắn với dòng (đóng gói / đã bán / đã trả về), theo lịch sử chiếc hàng.
+    serials,
     sourceLocation: sourceLocation
       ? { id: sourceLocation.id, name: sourceLocation.name }
       : null,
@@ -223,6 +253,11 @@ function toOrderBase(row: OrderListRow) {
     customerPay,
     change,
     requestedDeliveryDate,
+    debtDueDate,
+    debtAmount,
+    debtPaid,
+    debtReturned,
+    debtOutstanding,
     channelPayload: _channelPayload,
     ...rest
   } = row;
@@ -250,6 +285,14 @@ function toOrderBase(row: OrderListRow) {
     amountDue,
     collection: collectionOf(row, amountDue),
     requestedDeliveryDate: dateOnly(requestedDeliveryDate),
+    ...debtViewOf({
+      paymentTerms: row.paymentTerms,
+      debtDueDate,
+      debtAmount,
+      debtPaid,
+      debtReturned,
+      debtOutstanding,
+    }),
     // Khách tới lấy đã quá ngày hẹn mà chưa tới: cờ để nhân viên liên hệ khách.
     pickupOverdue: isPickupOverdue(
       { ...rest, requestedDeliveryDate },
@@ -356,12 +399,15 @@ export function toOrderDetail(
   payments: readonly SummaryPaymentRow[],
   journalTypes: readonly string[] = [],
   production: LineProductionMap = new Map(),
+  serials: ReadonlyMap<string, LineSerial[]> = new Map(),
 ) {
   const { shipments, returns } = row;
   return {
     ...toOrderBase(row),
     paymentSummary: paymentSummaryOf(row, payments, journalTypes),
-    items: row.items.map((item) => toDetailLine(item, stockChecks, production)),
+    items: row.items.map((item) =>
+      toDetailLine(item, stockChecks, production, serials.get(item.id) ?? []),
+    ),
     shipments: shipments.map(({ driver, ...shipment }) => ({
       ...shipment,
       driver: toUserRef(driver),

@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 import { IsContactPhone } from '../../../common/decorators/contact-phone.decorator';
 import { NormalizeEmail } from '../../../common/decorators/normalize-email.decorator';
+import { BooleanQuery } from '../../../common/decorators/boolean-query.decorator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 
 export const CUSTOMER_GENDERS: readonly string[] = ['MALE', 'FEMALE', 'OTHER'];
@@ -75,6 +76,10 @@ export class QueryCustomerDto extends PaginationQueryDto {
   @IsOptional()
   @IsUUID()
   branchId?: string;
+
+  /** `hasDebt=true` chỉ lấy khách còn nợ. */
+  @BooleanQuery()
+  hasDebt?: boolean;
 }
 
 /** Port từ `DELETE /customers` hàng loạt của bản cũ. */

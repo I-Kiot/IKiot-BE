@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
@@ -49,6 +51,7 @@ import { CashFlowCategory } from './../src/common/constants/cash-flow-category';
 import { OrderPaymentStatus } from './../src/common/constants/order-status';
 import { PaymentKind } from './../src/common/constants/payment-method';
 import { assertMoneyInvariants } from './helpers/money-invariants';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Kiểm hoàn hàng: GOOD vào tồn, DAMAGED thành lô hỏng (Postgres thật). */
 describe('/order-returns – OrderReturnService', () => {
@@ -60,6 +63,11 @@ describe('/order-returns – OrderReturnService', () => {
   let reports: StatsReportsService;
   let fulfillments: FulfillmentService;
   let inventory: InventoryService;
+
+  const notify = jest.fn();
+  const transactionRecipients = jest.fn(() =>
+    Promise.resolve([ownerId, staffId]),
+  );
 
   const tenantId = randomUUID();
   const ownerId = randomUUID();
@@ -221,6 +229,7 @@ describe('/order-returns – OrderReturnService', () => {
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         OrderService,
         OrderPricingService,
         ManualOrderService,
@@ -233,12 +242,14 @@ describe('/order-returns – OrderReturnService', () => {
         OrderReturnService,
         CustomerService,
         InventoryService,
+        StockUnitLedger,
         FulfillmentService,
         {
           provide: NotificationService,
           useValue: {
             managersOfLocation: () => Promise.resolve([]),
-            notify: jest.fn(),
+            transactionRecipients,
+            notify,
           },
         },
         { provide: RealtimeGateway, useValue: {} },
@@ -331,6 +342,7 @@ describe('/order-returns – OrderReturnService', () => {
         },
       }),
     );
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   afterAll(async () => {
@@ -355,6 +367,7 @@ describe('/order-returns – OrderReturnService', () => {
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.warehouse.deleteMany({ where: { tenantId } });
     await prisma.location.updateMany({
@@ -540,6 +553,39 @@ describe('/order-returns – OrderReturnService', () => {
     });
   });
 
+  it('tells the branch about a new return, except whoever opened it', async () => {
+    const { orderId, lineId } = await shippedOrder(1);
+    notify.mockClear();
+    const created = await open(orderId, lineId, 1);
+
+    expect(transactionRecipients).toHaveBeenLastCalledWith({
+      tenantId,
+      resource: 'returns',
+      actions: ['create', 'read', 'inspect', 'cancel'],
+      locationIds: [branchId],
+    });
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'ORDER_RETURN_CREATED',
+        recipientIds: [staffId],
+        referenceId: created.id,
+      }),
+    );
+  });
+
+  it('lets only one of two simultaneous returns take the same unit', async () => {
+    const { orderId, lineId } = await shippedOrder(1);
+    const results = await Promise.allSettled([
+      open(orderId, lineId, 1),
+      open(orderId, lineId, 1),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+      reason: { response: { code: ErrorCode.ORDER_RETURN_QTY_EXCEEDS } },
+    });
+  });
+
   it('lets the person in charge open a return without returns:create, but nobody else', async () => {
     const { orderId, lineId } = await shippedOrder(1, staffId);
     const created = await open(orderId, lineId, 1, staff);
@@ -612,6 +658,7 @@ describe('/order-returns – OrderReturnService', () => {
         max: total,
         goodsValue: total,
         shippingFee: 0,
+        debtOffset: 0,
         received: total,
         refunded: 0,
       });

@@ -105,7 +105,7 @@ describe('Excel sheet CashDrawer - CashDrawerSessionService', () => {
     tx.cashDrawerSession.findFirst = jest.fn().mockResolvedValue(null);
     tx.cashFlow = { createMany: jest.fn().mockResolvedValue({ count: 0 }) };
     tx.$queryRaw = jest.fn().mockResolvedValue([]);
-    service = new CashDrawerSessionService(prisma);
+    service = new CashDrawerSessionService(prisma, {} as never);
   });
 
   describe('open', () => {

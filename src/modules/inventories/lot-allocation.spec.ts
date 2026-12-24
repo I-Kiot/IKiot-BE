@@ -1,6 +1,7 @@
 import {
   averageUnitCost,
   planDraw,
+  planPinnedDraw,
   planReturn,
   runningBalances,
 } from './lot-allocation';
@@ -89,5 +90,69 @@ describe('averageUnitCost', () => {
         { quantity: 2, unitCost: 100 },
       ]),
     ).toBeNull();
+  });
+});
+
+describe('planPinnedDraw', () => {
+  const lots = [lot('a', 3, 1), lot('b', 2, 2)];
+
+  it('draws exactly the pinned lots, ignoring FIFO order', () => {
+    expect(planPinnedDraw(lots, [{ lotId: 'b', quantity: 2 }])).toEqual([
+      { lotId: 'b', quantity: 2 },
+    ]);
+  });
+
+  it('merges repeated pins of one lot', () => {
+    expect(
+      planPinnedDraw(lots, [
+        { lotId: 'a', quantity: 1 },
+        { lotId: 'a', quantity: 2 },
+      ]),
+    ).toEqual([{ lotId: 'a', quantity: 3 }]);
+  });
+
+  it('returns null when a pinned lot has too little left', () => {
+    expect(planPinnedDraw(lots, [{ lotId: 'b', quantity: 3 }])).toBeNull();
+  });
+
+  it('returns null for a lot outside the locked set', () => {
+    expect(planPinnedDraw(lots, [{ lotId: 'x', quantity: 1 }])).toBeNull();
+  });
+});
+
+describe('planReturn with pinned origins', () => {
+  const drawn = [
+    { lotId: 'a', drawn: 3, returned: 0 },
+    { lotId: 'b', drawn: 2, returned: 0 },
+  ];
+
+  it('places pinned lots first, then fills the rest in the old order', () => {
+    expect(planReturn(drawn, 4, [{ lotId: 'b', quantity: 2 }])).toEqual([
+      { lotId: 'b', quantity: 2 },
+      { lotId: 'a', quantity: 2 },
+    ]);
+  });
+
+  it('does not count a pinned lot twice in the remainder', () => {
+    expect(planReturn(drawn, 5, [{ lotId: 'a', quantity: 3 }])).toEqual([
+      { lotId: 'a', quantity: 3 },
+      { lotId: 'b', quantity: 2 },
+    ]);
+  });
+
+  it('returns null for an unknown or exhausted pinned origin', () => {
+    expect(planReturn(drawn, 1, [{ lotId: 'x', quantity: 1 }])).toBeNull();
+    expect(planReturn(drawn, 3, [{ lotId: 'b', quantity: 3 }])).toBeNull();
+  });
+
+  it('returns null when pins exceed the quantity', () => {
+    expect(planReturn(drawn, 1, [{ lotId: 'a', quantity: 2 }])).toBeNull();
+  });
+
+  it('behaves as before without pins', () => {
+    expect(planReturn(drawn, 4)).toEqual([
+      { lotId: 'a', quantity: 3 },
+      { lotId: 'b', quantity: 1 },
+    ]);
   });
 });

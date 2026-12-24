@@ -45,6 +45,8 @@ export const ErrorCode = {
   OTP_SEND_FAILED: 'OTP_SEND_FAILED',
   OTP_RESEND_TOO_SOON: 'OTP_RESEND_TOO_SOON',
   OTP_TOO_MANY_ATTEMPTS: 'OTP_TOO_MANY_ATTEMPTS',
+  /** Gọi quá số lần cho phép trong một phút (rate limit). */
+  TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
   OTP_CHALLENGE_INVALID: 'OTP_CHALLENGE_INVALID',
   ACCOUNT_EMAIL_MISSING: 'ACCOUNT_EMAIL_MISSING',
   EMAIL_NOT_CONFIGURED: 'EMAIL_NOT_CONFIGURED',
@@ -94,6 +96,7 @@ export const ErrorCode = {
   BRANCH_NOT_FOUND: 'BRANCH_NOT_FOUND',
   BRANCH_NOT_IN_TENANT: 'BRANCH_NOT_IN_TENANT',
   LOCATION_ALREADY_DELETED: 'LOCATION_ALREADY_DELETED',
+  LOCATION_HAS_DEPENDENTS: 'LOCATION_HAS_DEPENDENTS',
   LOCATION_NAME_TAKEN: 'LOCATION_NAME_TAKEN',
   LOCATION_NOT_FOUND: 'LOCATION_NOT_FOUND',
   LOCATION_STAFF_NOT_ELIGIBLE: 'LOCATION_STAFF_NOT_ELIGIBLE',
@@ -213,6 +216,20 @@ export const ErrorCode = {
   CUSTOMER_CODE_TAKEN: 'CUSTOMER_CODE_TAKEN',
   CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
   CUSTOMER_PHONE_TAKEN: 'CUSTOMER_PHONE_TAKEN',
+  /** Không có quyền bán nợ (`orders:sell_on_credit`). */
+  ORDER_CREDIT_DENIED: 'ORDER_CREDIT_DENIED',
+  /** Đơn công nợ phải có khách thật, không phải khách vãng lai. */
+  ORDER_CREDIT_CUSTOMER_REQUIRED: 'ORDER_CREDIT_CUSTOMER_REQUIRED',
+  /** Đã giao hoặc đã có phát sinh nợ nên không đổi điều khoản thanh toán được. */
+  ORDER_PAYMENT_TERMS_LOCKED: 'ORDER_PAYMENT_TERMS_LOCKED',
+  /** Thu nợ vượt số còn nợ (body có `max`). */
+  CUSTOMER_DEBT_PAYMENT_EXCEEDS_DEBT: 'CUSTOMER_DEBT_PAYMENT_EXCEEDS_DEBT',
+  /** Đơn được chọn để thu nợ không còn nợ. */
+  CUSTOMER_DEBT_ORDER_NOT_OWED: 'CUSTOMER_DEBT_ORDER_NOT_OWED',
+  /** Khách còn nợ nên không xoá được. */
+  CUSTOMER_HAS_DEBT: 'CUSTOMER_HAS_DEBT',
+  /** Đơn làm nợ vượt hạn mức nợ của khách. */
+  CUSTOMER_CREDIT_LIMIT_EXCEEDED: 'CUSTOMER_CREDIT_LIMIT_EXCEEDED',
   ORDER_BRANCH_DENIED: 'ORDER_BRANCH_DENIED',
   ORDER_CUSTOMER_PAY_TOO_LOW: 'ORDER_CUSTOMER_PAY_TOO_LOW',
   ORDER_DISCOUNT_CONFLICT: 'ORDER_DISCOUNT_CONFLICT',
@@ -367,6 +384,8 @@ export const ErrorCode = {
   CASH_DRAWER_CLOSED_TODAY: 'CASH_DRAWER_CLOSED_TODAY',
   CASH_DRAWER_CONFLICT: 'CASH_DRAWER_CONFLICT',
   CASH_DRAWER_END_LOG_REQUIRED: 'CASH_DRAWER_END_LOG_REQUIRED',
+  CASH_DRAWER_INSUFFICIENT: 'CASH_DRAWER_INSUFFICIENT',
+  CASH_DRAWER_LOCATION_INVALID: 'CASH_DRAWER_LOCATION_INVALID',
   CASH_DRAWER_NONE_OPEN: 'CASH_DRAWER_NONE_OPEN',
   CASH_DRAWER_NOT_FOUND: 'CASH_DRAWER_NOT_FOUND',
   CASH_DRAWER_NOT_HOLDER: 'CASH_DRAWER_NOT_HOLDER',
@@ -382,6 +401,7 @@ export const ErrorCode = {
   SCHEDULE_ALREADY_ASSIGNED: 'SCHEDULE_ALREADY_ASSIGNED',
   SCHEDULE_COMPLETED_CANNOT_DELETE: 'SCHEDULE_COMPLETED_CANNOT_DELETE',
   SCHEDULE_LOCATION_REQUIRED: 'SCHEDULE_LOCATION_REQUIRED',
+  SCHEDULE_LOCATION_DENIED: 'SCHEDULE_LOCATION_DENIED',
   SCHEDULE_NOT_EDITABLE: 'SCHEDULE_NOT_EDITABLE',
   SCHEDULE_NOT_FOUND: 'SCHEDULE_NOT_FOUND',
   SCHEDULE_OVERLAP: 'SCHEDULE_OVERLAP',
@@ -455,6 +475,10 @@ export const ErrorCode = {
   /** Giá trị thuộc tính được sửa trỏ tới một thuộc tính không có trên sản phẩm của SKU. */
   PRODUCT_ATTRIBUTE_NOT_FOUND: 'PRODUCT_ATTRIBUTE_NOT_FOUND',
   PRODUCT_ATTRIBUTE_VALUE_REQUIRED: 'PRODUCT_ATTRIBUTE_VALUE_REQUIRED',
+  /** Xoá thuộc tính mà phiên bản khác của sản phẩm vẫn đang có giá trị cho nó. */
+  PRODUCT_ATTRIBUTE_IN_USE: 'PRODUCT_ATTRIBUTE_IN_USE',
+  /** Sửa hàng hoá / phiên bản trên bản cũ: người khác đã lưu thay đổi sau lúc người này mở (`expectedUpdatedAt`). */
+  PRODUCT_EDIT_STALE: 'PRODUCT_EDIT_STALE',
   /** Dòng YCSX làm cho đơn không đổi được thuộc tính hay giá. */
   PRODUCTION_REQUEST_LINE_FIXED_BY_ORDER:
     'PRODUCTION_REQUEST_LINE_FIXED_BY_ORDER',
@@ -532,6 +556,74 @@ export const ErrorCode = {
   ORDER_NO_HELD_MONEY: 'ORDER_NO_HELD_MONEY',
   /** Số đặt xưởng vượt phần dòng đơn còn thiếu. */
   PRODUCTION_EXCEEDS_ORDER_SHORTAGE: 'PRODUCTION_EXCEEDS_ORDER_SHORTAGE',
+  /** Kiểm kê: tồn đã đổi từ lúc lập phiếu, số đếm không còn đúng. */
+  STOCK_MOVEMENT_ADJUST_STALE: 'STOCK_MOVEMENT_ADJUST_STALE',
+  /** Kiểm kê giảm vượt phần hàng trên kệ (phần còn lại đã đóng gói cho đơn). */
+  STOCK_MOVEMENT_ADJUST_LOCKED: 'STOCK_MOVEMENT_ADJUST_LOCKED',
+
+  /** Không tìm thấy chiếc theo mã serial / id. */
+  STOCK_UNIT_NOT_FOUND: 'STOCK_UNIT_NOT_FOUND',
+  /** Chiếc thuộc SKU khác với SKU của dòng đang thao tác. */
+  STOCK_UNIT_WRONG_ITEM: 'STOCK_UNIT_WRONG_ITEM',
+  /** Chiếc không ở trạng thái / nơi phù hợp để thao tác này. */
+  STOCK_UNIT_NOT_AVAILABLE: 'STOCK_UNIT_NOT_AVAILABLE',
+  /** Một serial xuất hiện nhiều lần trong cùng yêu cầu. */
+  STOCK_UNIT_DUPLICATE_IN_REQUEST: 'STOCK_UNIT_DUPLICATE_IN_REQUEST',
+  /** Số serial gửi lên vượt số lượng của dòng. */
+  STOCK_UNIT_COUNT_EXCEEDS: 'STOCK_UNIT_COUNT_EXCEEDS',
+  /** Số serial gửi lên không khớp số lượng của dòng. */
+  STOCK_UNIT_COUNT_MISMATCH: 'STOCK_UNIT_COUNT_MISMATCH',
+  /** Serial hãng đã có trong shop (không phân biệt hoa/thường), trên một chiếc khác. */
+  STOCK_UNIT_SERIAL_TAKEN: 'STOCK_UNIT_SERIAL_TAKEN',
+  /** Serial hãng rỗng, quá dài hoặc có ký tự không dùng được. */
+  STOCK_UNIT_SERIAL_INVALID: 'STOCK_UNIT_SERIAL_INVALID',
+  /** Chiếc không sửa serial được: mã tự sinh, hoặc đã đóng gói / chuyển / bán. */
+  STOCK_UNIT_SERIAL_NOT_EDITABLE: 'STOCK_UNIT_SERIAL_NOT_EDITABLE',
+  /** Gửi serial hãng cho SKU không theo dõi từng chiếc. */
+  STOCK_UNIT_SERIAL_NOT_TRACKED: 'STOCK_UNIT_SERIAL_NOT_TRACKED',
+  /** Trạng thái chiếc đã đổi giữa chừng (có người khác thao tác trước). */
+  STOCK_UNIT_STATE_CONFLICT: 'STOCK_UNIT_STATE_CONFLICT',
+  /** Không tắt theo dõi được: SKU còn chiếc đang hoạt động. */
+  STOCK_UNIT_TRACKING_IN_USE: 'STOCK_UNIT_TRACKING_IN_USE',
+  /** SKU loại COMBO / SERVICE không theo dõi từng chiếc được. */
+  STOCK_UNIT_TRACKING_UNSUPPORTED: 'STOCK_UNIT_TRACKING_UNSUPPORTED',
+  /** Bật theo dõi sẽ sinh quá nhiều chiếc trong một lần (trên 5000). */
+  STOCK_UNIT_OPENING_TOO_LARGE: 'STOCK_UNIT_OPENING_TOO_LARGE',
+
+  /** Không tìm thấy vị trí kho (node). */
+  STORAGE_NODE_NOT_FOUND: 'STORAGE_NODE_NOT_FOUND',
+  /** Mã vị trí đã có trong địa điểm này. */
+  STORAGE_NODE_CODE_TAKEN: 'STORAGE_NODE_CODE_TAKEN',
+  /** Vị trí còn chiếc / hàng đặt, không sửa hoặc xoá được. */
+  STORAGE_NODE_NOT_EMPTY: 'STORAGE_NODE_NOT_EMPTY',
+  /** Vị trí không phải loại chứa hàng (BIN / FLOOR_ZONE / DISPLAY_ZONE). */
+  STORAGE_NODE_NOT_HOLDING: 'STORAGE_NODE_NOT_HOLDING',
+  /** Vị trí thuộc địa điểm khác với địa điểm đang thao tác. */
+  STORAGE_NODE_WRONG_LOCATION: 'STORAGE_NODE_WRONG_LOCATION',
+  /** Vị trí đã đầy, vượt sức chứa. */
+  STORAGE_NODE_FULL: 'STORAGE_NODE_FULL',
+  /** Vị trí đè lên kệ / khu khác (body có `nodeCode`, `conflictCode`). */
+  STORAGE_NODE_OVERLAP: 'STORAGE_NODE_OVERLAP',
+  /** Vị trí ra ngoài mặt sàn (body có `nodeCode`). */
+  STORAGE_NODE_OUTSIDE_FLOOR: 'STORAGE_NODE_OUTSIDE_FLOOR',
+  /** Kệ / khu cao hơn mặt bằng (body có `nodeCode`, `height`, `maxHeight`). */
+  STORAGE_NODE_TOO_TALL: 'STORAGE_NODE_TOO_TALL',
+  /** Kệ / khu rộng hoặc dài hơn mặt bằng, xoay cách nào cũng không lọt (body có `nodeCode`, `width`, `depth`, `maxWidth`, `maxDepth`). */
+  STORAGE_NODE_TOO_BIG: 'STORAGE_NODE_TOO_BIG',
+  /** Kích thước của tầng / ô / kệ tính từ thông số kệ, không sửa tay được. */
+  STORAGE_NODE_SIZE_FROM_RACK: 'STORAGE_NODE_SIZE_FROM_RACK',
+  /** Mặt bằng mới cắt mất kệ / khu đang có (body có `nodeCodes`). */
+  STORAGE_LAYOUT_TOO_SMALL: 'STORAGE_LAYOUT_TOO_SMALL',
+  /** Sơ đồ đã được người khác sửa trước (lệch version). */
+  STORAGE_LAYOUT_STALE: 'STORAGE_LAYOUT_STALE',
+  /** Người dùng không được thao tác sơ đồ của địa điểm này. */
+  STORAGE_LAYOUT_LOCATION_DENIED: 'STORAGE_LAYOUT_LOCATION_DENIED',
+  /** Không tìm thấy mẫu kệ. */
+  RACK_TEMPLATE_NOT_FOUND: 'RACK_TEMPLATE_NOT_FOUND',
+  /** Thông số mẫu kệ không hợp lệ. */
+  RACK_TEMPLATE_INVALID: 'RACK_TEMPLATE_INVALID',
+  /** Tên mẫu kệ đã có trong shop. */
+  RACK_TEMPLATE_NAME_TAKEN: 'RACK_TEMPLATE_NAME_TAKEN',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

@@ -13,8 +13,8 @@ const WAREHOUSE_CONFIG: LocationConfig = {
     notFound: 'Warehouse not found',
     alreadyDeleted: 'This warehouse has already been deleted',
     quotaLabel: 'warehouses',
-    staffStillAttached: (count) =>
-      `Cannot delete this warehouse while ${count} employee(s) are still posted to it. Move them somewhere else first.`,
+    hasDependents: (blockers) =>
+      `Cannot delete this warehouse while it still has related data: ${blockers.map((b) => `${b.count} ${b.key}`).join(', ')}.`,
     staffNotEligible: 'The appointee must be an active employee of this shop',
     staffPostedElsewhere:
       'This employee is posted somewhere else. Move them to this warehouse before appointing them.',

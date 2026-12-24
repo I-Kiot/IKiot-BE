@@ -7,7 +7,14 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CustomerService } from '../customers/customers.service';
+import { PaymentTerms } from '../../common/constants/customer-debt';
+import {
+  assertCanSellOnCredit,
+  debtDueDateFor,
+  parseDebtDueDate,
+} from './order-payment-terms';
 import { OrderService } from './orders.service';
+import { assertSeller } from './order-seller';
 import { OrderPricingService, type PricedLine } from './order-pricing.service';
 import { OrderCustomizationService } from './order-customization.service';
 import { OrderShortageAlerts } from './order-shortage-alerts';
@@ -192,9 +199,14 @@ export class ManualOrderService {
       });
 
     await this.assertAssignee(tenantId, dto.assigneeId, dto.branchId);
-    if (dto.sellerId) await this.assertSeller(tenantId, dto.sellerId);
+    if (dto.sellerId) {
+      await this.assertSeller(tenantId, dto.sellerId, dto.branchId);
+    }
     if (dto.customerId)
       await this.orders.assertCustomerExists(tenantId, dto.customerId);
+    if (dto.paymentTerms === PaymentTerms.CREDIT)
+      await this.assertCreditCustomer(user, tenantId, dto);
+    parseDebtDueDate(dto.debtDueDate);
 
     // Id của Branch cũng là id của Location nên chính chi nhánh là phương án cuối.
     const defaultSource =
@@ -266,6 +278,24 @@ export class ManualOrderService {
       deposit,
       isPickup,
     };
+  }
+
+  /** Đơn công nợ: người lập có quyền và khách là khách thật (khách gõ tay là khách thật, không gắn khách là vãng lai). */
+  private async assertCreditCustomer(
+    user: AuthUser,
+    tenantId: string,
+    dto: Pick<CreateOrderDto, 'customerId' | 'customer'>,
+  ) {
+    const picked = dto.customerId
+      ? await this.prisma.customer.findFirst({
+          where: { id: dto.customerId, tenantId },
+          select: { customerCode: true },
+        })
+      : null;
+    assertCanSellOnCredit(
+      user,
+      dto.customerId ? picked : dto.customer ? { customerCode: null } : null,
+    );
   }
 
   /** Khách gõ tay trên form: khớp theo số điện thoại hoặc tạo mới, trước transaction (như trước khi tách). */
@@ -340,6 +370,11 @@ export class ManualOrderService {
           ? new Date(dto.requestedDeliveryDate)
           : undefined,
         note: dto.note,
+        paymentTerms: dto.paymentTerms ?? PaymentTerms.NORMAL,
+        debtDueDate: debtDueDateFor(
+          dto.paymentTerms ?? PaymentTerms.NORMAL,
+          dto.debtDueDate,
+        ),
         // Một câu INSERT cho mọi dòng để con của combo tham chiếu được cha được chèn cùng lúc.
         items: { createMany: { data: items } },
         appliedPromotions: { create: appliedPromotions },
@@ -486,23 +521,9 @@ export class ManualOrderService {
     }
   }
 
-  /** Kiểm nhân viên bán hàng là tài khoản còn hoạt động của shop, không ràng buộc nơi làm việc. */
-  async assertSeller(tenantId: string, sellerId: string) {
-    const seller = await this.prisma.user.findFirst({
-      where: {
-        id: sellerId,
-        tenantId,
-        status: UserStatus.ACTIVE,
-        systemRole: { in: [...ASSIGNABLE_ROLES] },
-      },
-      select: { id: true },
-    });
-    if (!seller) {
-      throw new BadRequestException({
-        code: ErrorCode.ORDER_SELLER_INVALID,
-        message: 'The sales person is not an active account of this shop',
-      });
-    }
+  /** Kiểm nhân viên bán hàng; quy tắc ở `order-seller.ts`, dùng chung với quầy. */
+  assertSeller(tenantId: string, sellerId: string, placeId: string) {
+    return assertSeller(this.prisma, tenantId, sellerId, placeId);
   }
 
   /** Danh sách người nhận được đơn tại nơi bán này. */

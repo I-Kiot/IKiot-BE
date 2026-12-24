@@ -1,3 +1,11 @@
+import {
+  posSerialPlan,
+  posUnitProblem,
+  posUnitWhere,
+  serialsReservedElsewhere,
+} from './pos-serials';
+import { assertSeller, listSellers } from './order-seller';
+import { debtViewOf } from './order-read.mapper';
 import { postingOf } from '../../common/utils/tenant-scope';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -8,6 +16,10 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { assertDrawerCovers } from '../cash-drawer-sessions/drawer-balance';
+import { returnLineStock } from './order-line-units';
+import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
 import { NotificationService } from '../notifications/notifications.service';
@@ -76,6 +88,7 @@ import {
   CancelPosSaleDto,
   CreatePosOrderDto,
   PayOfflineOrderDto,
+  PosSerialQueryDto,
   QueryOrderDto,
 } from './dto/order.dto';
 import type { Inventory, Prisma } from '../../../generated/prisma/client';
@@ -133,28 +146,25 @@ export class OrderService {
     private readonly sepay: SepayOrderService,
     private readonly pricing: OrderPricingService,
     private readonly invoices: InvoiceService,
+    private readonly units: StockUnitLedger,
   ) {}
 
-  /** Bán tại quầy: thu tiền và trừ kho ngay. */
-  async createPosSale(
+  /** Chi nhánh bán tại quầy: trong phạm vi của người bán, và là chi nhánh thật (kho chỉ tạo đơn tay). */
+  private async assertPosBranch(
     user: AuthUser,
     tenantId: string,
-    dto: CreatePosOrderDto,
+    branchId: string,
   ) {
-    const userId = user.userId;
-    // Kiểm phạm vi chi nhánh khi lên đơn.
     const scope = this.branchScope(user);
-    if (scope.branchId !== undefined && dto.branchId !== scope.branchId) {
+    if (scope.branchId !== undefined && branchId !== scope.branchId) {
       throw new ForbiddenException({
         code: ErrorCode.ORDER_BRANCH_DENIED,
         message: 'You can only create orders for your own branch',
       });
     }
-
-    // Bán tại quầy vẫn chỉ ở chi nhánh; kho chỉ tạo đơn tay.
     const branch = await this.prisma.branch.findFirst({
       where: {
-        id: dto.branchId,
+        id: branchId,
         tenantId,
         location: { type: LocationType.BRANCH },
       },
@@ -165,9 +175,99 @@ export class OrderService {
         code: ErrorCode.BRANCH_NOT_FOUND,
         message: 'Branch not found',
       });
+  }
+
+  /**
+   * Quầy tra một serial vừa quét: chiếc thuộc mặt hàng nào, và bán được ở chi nhánh này không (`posUnitProblem`).
+   * Đi qua `orders:create` chứ không qua `/stock-units` (cần `stock_units:read`, thu ngân thường không có), và chỉ
+   * trả đủ để thêm vào giỏ. Khớp không phân biệt hoa thường, như chỉ mục duy nhất của serial; trả mã như đã lưu,
+   * vì lúc bán `takeUnits` khớp đúng từng chữ.
+   */
+  async lookupPosSerial(
+    user: AuthUser,
+    tenantId: string,
+    branchId: string,
+    serial: string,
+  ) {
+    await this.assertPosBranch(user, tenantId, branchId);
+    const unit = await this.prisma.stockUnit.findFirst({
+      where: {
+        tenantId,
+        serialCode: { equals: serial.trim(), mode: 'insensitive' },
+      },
+      select: {
+        serialCode: true,
+        productItemId: true,
+        status: true,
+        locationId: true,
+        lot: { select: { isSellable: true, orderItemId: true } },
+      },
+    });
+    if (!unit) {
+      throw new NotFoundException({
+        code: ErrorCode.STOCK_UNIT_NOT_FOUND,
+        message: 'Stock unit not found',
+      });
+    }
+    const problem = posUnitProblem(unit, branchId);
+    return {
+      serialCode: unit.serialCode,
+      productItemId: unit.productItemId,
+      available: problem === null,
+      problem,
+    };
+  }
+
+  /** Gợi ý serial bán được ở chi nhánh này, theo chữ đang gõ (dialog serial của quầy). */
+  async suggestPosSerials(
+    user: AuthUser,
+    tenantId: string,
+    query: PosSerialQueryDto,
+  ) {
+    await this.assertPosBranch(user, tenantId, query.branchId);
+    const units = await this.prisma.stockUnit.findMany({
+      where: {
+        tenantId,
+        ...posUnitWhere(query.branchId),
+        ...(query.productItemId ? { productItemId: query.productItemId } : {}),
+        ...(query.q
+          ? { serialCode: { contains: query.q.trim(), mode: 'insensitive' } }
+          : {}),
+      },
+      select: {
+        serialCode: true,
+        productItemId: true,
+        storageNode: { select: { code: true } },
+      },
+      orderBy: [{ lot: { receivedAt: 'asc' } }, { unitNo: 'asc' }],
+      take: query.limit ?? 8,
+    });
+    return units.map((unit) => ({
+      serialCode: unit.serialCode,
+      productItemId: unit.productItemId,
+      storageNodeCode: unit.storageNode?.code ?? null,
+    }));
+  }
+
+  /** Người chọn được làm nhân viên bán hàng, chỉ tên (`GET /orders/sellers`). */
+  listSellers(tenantId: string, branchId: string) {
+    return listSellers(this.prisma, tenantId, branchId);
+  }
+
+  /** Bán tại quầy: thu tiền và trừ kho ngay. */
+  async createPosSale(
+    user: AuthUser,
+    tenantId: string,
+    dto: CreatePosOrderDto,
+  ) {
+    const userId = user.userId;
+    await this.assertPosBranch(user, tenantId, dto.branchId);
 
     if (dto.customerId)
       await this.assertCustomerExists(tenantId, dto.customerId);
+    if (dto.sellerId) {
+      await assertSeller(this.prisma, tenantId, dto.sellerId, dto.branchId);
+    }
     const isSepay = dto.paymentMethod === PaymentMethod.SEPAY;
     const banking = isSepay
       ? await requireTenantBanking(this.prisma, tenantId)
@@ -210,6 +310,14 @@ export class OrderService {
 
     let qrPayment: { expiresAt: Date | null; createdAt: Date } | null = null;
     const { order, crossings } = await this.prisma.$transaction(async (tx) => {
+      // Két không đủ tiền thối thì dừng ngay, trước khi trừ kho.
+      if (dto.paymentMethod === PaymentMethod.CASH) {
+        await assertDrawerCovers(tx, {
+          tenantId,
+          branchId: dto.branchId,
+          amount: change ?? 0,
+        });
+      }
       // Tìm khách vãng lai trong transaction: nếu tạo ngoài thì khi đơn lỗi, dòng khách đó sẽ còn lại.
       const customerId =
         dto.customerId ?? (await this.resolveWalkInCustomer(tx, tenantId));
@@ -222,14 +330,16 @@ export class OrderService {
           userId,
           // Người lên đơn quầy là người phụ trách.
           assigneeId: userId,
-          // Đơn quầy: người bán là nhân viên bán hàng.
-          sellerId: userId,
+          // Nhân viên bán hàng: người thu ngân chọn, mặc định là chính họ.
+          sellerId: dto.sellerId ?? userId,
           confirmedById: userId,
           confirmedAt: now,
           fulfillmentType: FulfillmentType.TAKEAWAY,
           status,
           // Đơn quầy mở ở COMPLETED (thu ngay) thì chốt luôn lúc này: CHECK `orders_completed_at_required`.
-          ...(status === OrderStatus.COMPLETED ? { completedAt: now } : {}),
+          ...(status === OrderStatus.COMPLETED
+            ? { completedAt: now, deliveredAt: now }
+            : {}),
           // Trạng thái thanh toán suy ra sau khi ghi khoản tiền.
           subtotal: this.pricing.subtotalOf(lines),
           // Mã tham chiếu của quầy đồng thời là mã đơn, để hóa đơn và chuyển khoản gọi tên đơn giống nhau.
@@ -260,14 +370,47 @@ export class OrderService {
       // Trừ kho và theo dõi ngưỡng tồn thấp.
       const lowStock: (Inventory | null)[] = [];
       // Chỉ dòng có hàng mới trừ kho; mỗi dòng sổ ghi dòng đơn của nó.
+      const serialIds = await this.units.serialItemIds(
+        tx,
+        tenantId,
+        created.items.map((item) => item.productItemId),
+      );
+      // Serial quét ở quầy (không bắt buộc), ghép theo thứ tự dòng của `buildOrderItemRows`.
+      const scanned = posSerialPlan(
+        dto.items,
+        itemRows.map((row) => ({
+          id: row.id!,
+          productItemId: row.productItemId,
+          lineType: row.lineType!,
+          parentItemId: row.parentItemId,
+          quantity: row.quantity,
+        })),
+        serialIds,
+      );
       for (const item of created.items) {
         if (!STOCKED_LINE_TYPES.includes(item.lineType)) continue;
+        // SKU SERIAL: chiếc đã quét trước, còn thiếu thì hệ thống tự chọn (chừa serial quét cho dòng khác), rồi rút
+        // đúng lô của chúng.
+        const pick = serialIds.has(item.productItemId)
+          ? await this.units.takeUnits(tx, {
+              tenantId,
+              productItemId: item.productItemId,
+              locationId: dto.branchId,
+              quantity: item.quantity,
+              serials: scanned.get(item.id),
+              reservedSerials: serialsReservedElsewhere(scanned, item.id),
+              pool: 'SHELF',
+              orderItemId: item.id,
+              label: item.sku ?? item.productItemId,
+            })
+          : null;
         const after = await this.inventory.deductStock(tx, {
           tenantId,
           productItemId: item.productItemId,
           locationId: dto.branchId, // id Branch cũng là id Location
           quantity: item.quantity,
           label: item.sku ?? item.productItemId,
+          pinnedLots: pick?.pinnedLots,
           ledger: {
             type: InventoryTxType.SALE,
             referenceType: InventoryRefType.ORDER,
@@ -276,6 +419,15 @@ export class OrderService {
             orderItemId: item.id,
           },
         });
+        if (pick) {
+          await this.units.leave(tx, pick, {
+            type: UnitEventType.SHIP,
+            toStatus: UnitStatus.SOLD,
+            orderItemId: item.id,
+            ref: { type: InventoryRefType.ORDER, id: created.id },
+            actorId: userId,
+          });
+        }
         lowStock.push(this.inventory.lowStockCrossing(after, -item.quantity));
       }
 
@@ -550,20 +702,31 @@ export class OrderService {
         newStatus === OrderStatus.RETURNED
       ) {
         // Trả hàng về đúng các lô đơn đã lấy.
+        const serialIds = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          order.items.map((item) => item.productItemId),
+        );
         for (const line of order.items.filter((item) =>
           STOCKED_LINE_TYPES.includes(item.lineType),
         )) {
-          await this.inventory.returnDrawn(tx, {
+          const cancelled = newStatus === OrderStatus.CANCELLED;
+          await returnLineStock(tx, this.inventory, this.units, {
             tenantId,
             productItemId: line.productItemId,
             toLocationId: order.branchId, // id Branch cũng là id Location
             quantity: Number(line.quantity),
-            drawnBy: { orderItemId: line.id },
+            orderItemId: line.id,
+            serial: serialIds.has(line.productItemId),
+            eventType: cancelled
+              ? UnitEventType.SALE_REVERSAL
+              : UnitEventType.RETURN,
+            ref: { type: InventoryRefType.ORDER, id: order.id },
+            actorId: user.userId,
             ledger: {
-              type:
-                newStatus === OrderStatus.CANCELLED
-                  ? InventoryTxType.SALE_REVERSAL
-                  : InventoryTxType.RETURN_GOOD,
+              type: cancelled
+                ? InventoryTxType.SALE_REVERSAL
+                : InventoryTxType.RETURN_GOOD,
               referenceType: InventoryRefType.ORDER,
               referenceId: order.id,
               createdById: user.userId,
@@ -697,15 +860,24 @@ export class OrderService {
     });
 
     // Trả hàng về đúng các lô đơn đã lấy.
+    const serialIds = await this.units.serialItemIds(
+      tx,
+      tenantId,
+      order.items.map((item) => item.productItemId),
+    );
     for (const line of order.items.filter((item) =>
       STOCKED_LINE_TYPES.includes(item.lineType),
     )) {
-      await this.inventory.returnDrawn(tx, {
+      await returnLineStock(tx, this.inventory, this.units, {
         tenantId,
         productItemId: line.productItemId,
         toLocationId: order.branchId, // id Branch cũng là id Location
         quantity: Number(line.quantity),
-        drawnBy: { orderItemId: line.id },
+        orderItemId: line.id,
+        serial: serialIds.has(line.productItemId),
+        eventType: UnitEventType.SALE_REVERSAL,
+        ref: { type: InventoryRefType.ORDER, id: order.id },
+        actorId: opts.cancelledById,
         ledger: {
           type: InventoryTxType.SALE_REVERSAL,
           referenceType: InventoryRefType.ORDER,
@@ -905,6 +1077,8 @@ export class OrderService {
         },
         data: {
           ...completedData(now),
+          // Quầy thu tiền tại chỗ: hàng tới tay khách ngay lúc này.
+          deliveredAt: now,
           paymentMethod,
           customerPay,
           change: Math.max(0, customerPay - due),
@@ -1233,10 +1407,23 @@ export class OrderService {
       discountValue,
       items,
       payments,
+      debtDueDate,
+      debtAmount,
+      debtPaid,
+      debtReturned,
+      debtOutstanding,
       ...rest
     } = order;
     return {
       ...rest,
+      ...debtViewOf({
+        paymentTerms: rest.paymentTerms,
+        debtDueDate,
+        debtAmount,
+        debtPaid,
+        debtReturned,
+        debtOutstanding,
+      }),
       payments: payments.map((payment) => ({
         ...payment,
         amount: Number(payment.amount),

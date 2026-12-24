@@ -28,6 +28,10 @@ import {
 } from './order-read';
 import { toOrderDetail, toOrderListItem } from './order-read.mapper';
 import {
+  currentLineSerials,
+  loadLineUnitEvents,
+} from '../stock-units/line-serials';
+import {
   linkedProductionByOrderItem,
   NO_LINE_PRODUCTION,
   type OrderLineProduction,
@@ -163,12 +167,20 @@ export class OrderReadService {
       select: { entryType: true },
     });
     const production = await this.lineProduction(tenantId, [row], stockChecks);
+    const serials = currentLineSerials(
+      await loadLineUnitEvents(
+        this.prisma,
+        tenantId,
+        row.items.map((item) => item.id),
+      ),
+    );
     return toOrderDetail(
       row,
       stockChecks,
       payments,
       journal.map((e) => e.entryType),
       production,
+      serials,
     );
   }
 
@@ -339,6 +351,14 @@ export class OrderReadService {
     if (query.paymentMethod) and.push({ paymentMethod: query.paymentMethod });
     if (query.channel) and.push({ channel: query.channel });
     if (query.assigneeId) and.push({ assigneeId: query.assigneeId });
+    if (query.productItemId) {
+      and.push({ items: { some: { productItemId: query.productItemId } } });
+    }
+    if (query.sourceLocationId) {
+      and.push({
+        items: { some: { sourceLocationId: query.sourceLocationId } },
+      });
+    }
     if (query.priority) and.push({ priority: query.priority });
     if (query.fulfillmentType) {
       and.push({ fulfillmentType: query.fulfillmentType });

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { InvoiceService } from './../src/modules/invoices/invoices.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
@@ -124,6 +125,7 @@ describe('PATCH /orders/:id – OrderEditService', () => {
         OrderReadService,
         CustomerService,
         InventoryService,
+        StockUnitLedger,
         FulfillmentService,
         {
           provide: NotificationService,
@@ -655,10 +657,11 @@ describe('PATCH /orders/:id – OrderEditService', () => {
     await prisma.user.delete({ where: { id: elsewhereId } });
   });
 
-  describe('who may change the person in charge (2026-11-08)', () => {
+  describe('who may change the person in charge (2026-12-04)', () => {
     const colleagueId = randomUUID();
     const strangerId = randomUUID();
-    // Nhân viên ở nơi bán, không có `orders:update`: chỉ được đổi khi đang phụ trách đơn.
+    // Từ 2026-12-04 chỉ chủ shop hoặc người có `orders:update` mới đổi được, kể cả người
+    // đang phụ trách: trước đó họ tự giao đi được và mất luôn quyền đổi lại.
     const asStaff = (userId: string, permissions: string[] = []) =>
       ({
         userId,
@@ -687,11 +690,30 @@ describe('PATCH /orders/:id – OrderEditService', () => {
 
     beforeEach(() => notify.mockClear());
 
-    it('lets the person in charge hand it on without orders:update, and tells both people', async () => {
+    it('refuses the person in charge without orders:update', async () => {
       const id = await createOrder({ assigneeId: staffId });
-      await edits.setAssignee(asStaff(staffId), tenantId, id, {
-        assigneeId: colleagueId,
-      });
+      expect(
+        await codeOf(
+          edits.setAssignee(asStaff(staffId), tenantId, id, {
+            assigneeId: colleagueId,
+          }),
+        ),
+      ).toBe(ErrorCode.ORDER_STEP_DENIED);
+      expect(
+        await codeOf(edits.listAssignees(asStaff(staffId), tenantId, id)),
+      ).toBe(ErrorCode.ORDER_STEP_DENIED);
+      expect((await orderRow(id)).assigneeId).toBe(staffId);
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('lets the person in charge with orders:update hand it on, and tells only the new one', async () => {
+      const id = await createOrder({ assigneeId: staffId });
+      await edits.setAssignee(
+        asStaff(staffId, ['orders:update']),
+        tenantId,
+        id,
+        { assigneeId: colleagueId },
+      );
       expect((await orderRow(id)).assigneeId).toBe(colleagueId);
       const sent = notify.mock.calls.map(
         ([input]: [{ recipientIds: string[]; type: string }]) => [
@@ -701,15 +723,6 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       );
       // Người tự giao lại không nhận thông báo "không còn phụ trách".
       expect(sent).toEqual([[colleagueId, 'ORDER_ASSIGNED']]);
-
-      // Đã giao đi thì hết quyền: người cũ không đổi lại được nữa.
-      expect(
-        await codeOf(
-          edits.setAssignee(asStaff(staffId), tenantId, id, {
-            assigneeId: staffId,
-          }),
-        ),
-      ).toBe(ErrorCode.ORDER_STEP_DENIED);
     });
 
     it('refuses someone who is neither in charge nor holds orders:update, and lets one who does', async () => {
@@ -740,7 +753,11 @@ describe('PATCH /orders/:id – OrderEditService', () => {
 
     it('lists the people who can take the order, marking the current one', async () => {
       const id = await createOrder({ assigneeId: staffId });
-      const people = await edits.listAssignees(asStaff(staffId), tenantId, id);
+      const people = await edits.listAssignees(
+        asStaff(staffId, ['orders:update']),
+        tenantId,
+        id,
+      );
       const ids = people.map((person) => person.id);
       expect(ids).toEqual(
         expect.arrayContaining([ownerId, staffId, colleagueId, strangerId]),
@@ -749,7 +766,7 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       expect(people.find((p) => p.id === ownerId)?.isOwner).toBe(true);
     });
 
-    it('still refuses once the order is shipping, even for the person in charge', async () => {
+    it('still refuses once the order is shipping, even with orders:update', async () => {
       const id = await createOrder({ assigneeId: staffId });
       await prisma.order.update({
         where: { id },
@@ -757,7 +774,7 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       });
       expect(
         await codeOf(
-          edits.setAssignee(asStaff(staffId), tenantId, id, {
+          edits.setAssignee(asStaff(staffId, ['orders:update']), tenantId, id, {
             assigneeId: colleagueId,
           }),
         ),
@@ -1025,6 +1042,122 @@ describe('PATCH /orders/:id – OrderEditService', () => {
       await codeOf(edit(id, { assigneeId: randomUUID() }));
       await codeOf(edit(id, { deliveryAddress: '' }));
       expect(await types(id)).toEqual(['CREATED']);
+    });
+  });
+
+  describe('payment terms', () => {
+    const staffNoCredit = {
+      ...owner,
+      userId: staffId,
+      systemRole: SystemRole.STAFF,
+      branchId,
+      permissions: new Set<string>(),
+    } as unknown as AuthUser;
+
+    it('switches a confirmed order to CREDIT and back, logging the change and reading it', async () => {
+      const id = await createOrder();
+      const detail = await edit(id, {
+        paymentTerms: 'CREDIT',
+        debtDueDate: '2027-03-01',
+      });
+      expect(detail).toMatchObject({
+        paymentTerms: 'CREDIT',
+        debtDueDate: '2027-03-01',
+        debt: { amount: 0, paid: 0, returned: 0, outstanding: 0 },
+      });
+      const event = await prisma.orderEvent.findFirstOrThrow({
+        where: { orderId: id, type: 'EDITED' },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(event.changes).toMatchObject({
+        paymentTerms: { from: 'NORMAL', to: 'CREDIT' },
+      });
+      const back = await edit(id, { paymentTerms: 'NORMAL' });
+      expect(back).toMatchObject({
+        paymentTerms: 'NORMAL',
+        debtDueDate: null,
+        debt: null,
+      });
+    });
+
+    it('allows it on a packed order and locks it once shipping', async () => {
+      const packed = await createOrder();
+      await prisma.order.update({
+        where: { id: packed },
+        data: { status: OrderStatus.PACKED },
+      });
+      expect(await edit(packed, { paymentTerms: 'CREDIT' })).toMatchObject({
+        paymentTerms: 'CREDIT',
+      });
+
+      const shipping = await createOrder();
+      await prisma.order.update({
+        where: { id: shipping },
+        data: { status: OrderStatus.SHIPPING },
+      });
+      await expect(
+        edit(shipping, { paymentTerms: 'CREDIT' }),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: ErrorCode.ORDER_PAYMENT_TERMS_LOCKED },
+      });
+      expect((await orderRow(shipping)).paymentTerms).toBe('NORMAL');
+    });
+
+    it('needs the permission and a real customer to switch to CREDIT', async () => {
+      const id = await createOrder();
+      await expect(
+        edits.update(staffNoCredit, tenantId, id, { paymentTerms: 'CREDIT' }),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: { code: ErrorCode.ORDER_CREDIT_DENIED },
+      });
+      const walkIn = await prisma.customer.create({
+        data: { tenantId, name: 'Khách vãng lai', customerCode: 'KH_VANGLAI' },
+      });
+      const toWalkIn = await createOrder({ customerId: walkIn.id });
+      await expect(
+        edit(toWalkIn, { paymentTerms: 'CREDIT' }),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { code: ErrorCode.ORDER_CREDIT_CUSTOMER_REQUIRED },
+      });
+      // Đổi khách của đơn CREDIT sang vãng lai cũng bị chặn.
+      const credit = await createOrder({ paymentTerms: 'CREDIT' });
+      await expect(
+        edit(credit, { customerId: walkIn.id }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.ORDER_CREDIT_CUSTOMER_REQUIRED },
+      });
+      expect((await orderRow(credit)).customerId).toBe(customerId);
+    });
+
+    it('treats a DEBT payment as money taken, so the amounts lock', async () => {
+      const id = await createOrder({ paymentTerms: 'CREDIT' });
+      const order = await orderRow(id);
+      await prisma.payment.create({
+        data: {
+          tenantId,
+          orderId: id,
+          kind: 'DEBT',
+          method: 'CASH',
+          amount: Number(order.grandTotal),
+          status: 'PAID',
+          paidAt: new Date(),
+        },
+      });
+      expect(await codeOf(edit(id, { shippingFee: 300_000 }))).toBe(
+        ErrorCode.ORDER_EDIT_LOCKED_BY_PAYMENT,
+      );
+    });
+
+    it('keeps debt null on an ordinary order', async () => {
+      const id = await createOrder();
+      expect(await reads.findOne(owner, tenantId, id)).toMatchObject({
+        paymentTerms: 'NORMAL',
+        debtDueDate: null,
+        debt: null,
+      });
     });
   });
 });

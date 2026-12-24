@@ -6,6 +6,8 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { limitPerMinute, ROUTE_LIMITS } from '../../common/throttle/throttle';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { MAX_UPLOAD_BYTES, UploadService } from './uploads.service';
@@ -17,6 +19,7 @@ import { MAX_UPLOAD_BYTES, UploadService } from './uploads.service';
 export class UploadController {
   constructor(private readonly service: UploadService) {}
 
+  @Throttle(limitPerMinute(ROUTE_LIMITS.upload))
   @Post()
   @HttpCode(HttpStatus.OK)
   @ApiConsumes('multipart/form-data')

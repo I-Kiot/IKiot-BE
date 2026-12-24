@@ -74,6 +74,7 @@ describe('GET /orders, GET /orders/:id – OrderReadService (A-9)', () => {
       depositPercent?: number;
       requestedDeliveryDate?: string;
       shippedAt?: Date;
+      deliveredAt?: Date;
       lines: {
         productItemId: string;
         quantity: number;
@@ -107,6 +108,7 @@ describe('GET /orders, GET /orders/:id – OrderReadService (A-9)', () => {
           ? new Date(opts.requestedDeliveryDate)
           : undefined,
         shippedAt: opts.shippedAt,
+        deliveredAt: opts.deliveredAt,
         // Mỗi đơn mới hơn đơn trước một phút – thứ tự mặc định đoán trước được.
         createdAt: new Date(Date.UTC(2026, 9, 1, 0, minute++)),
         items: {
@@ -245,6 +247,7 @@ describe('GET /orders, GET /orders/:id – OrderReadService (A-9)', () => {
     });
     await createOrder('POS', {
       status: OrderStatus.COMPLETED,
+      deliveredAt: new Date('2026-10-05T03:00:00.000Z'),
       fulfillmentType: FulfillmentType.TAKEAWAY,
       lines: [
         {
@@ -529,6 +532,25 @@ describe('GET /orders, GET /orders/:id – OrderReadService (A-9)', () => {
       });
       expect(order).not.toHaveProperty('payments');
       expect(order).not.toHaveProperty('channelPayload');
+      // Đơn chưa giao: deliveredAt null (khác completedAt).
+      expect(order).toHaveProperty('deliveredAt', null);
+    });
+
+    it('returns deliveredAt on list and detail once the goods reached the customer', async () => {
+      const result = await reads.findAll(
+        owner,
+        tenantId,
+        query({ search: `${P}-POS` }),
+      );
+      const [listed] = result.data;
+      expect(new Date(listed.deliveredAt as never).toISOString()).toBe(
+        '2026-10-05T03:00:00.000Z',
+      );
+      expect(listed.completedAt).not.toBeNull();
+      const detail = await reads.findOne(owner, tenantId, ids.POS);
+      expect(new Date(detail.deliveredAt as never).toISOString()).toBe(
+        '2026-10-05T03:00:00.000Z',
+      );
     });
   });
 

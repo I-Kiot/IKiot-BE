@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SystemRole } from '../../common/constants/system-role';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -73,16 +74,20 @@ const TOOL_PERMISSIONS: Record<string, [resource: string, action: string]> = {
   getRecentOrders: ['orders', 'read'],
   getOrderDetailsByCode: ['orders', 'read'],
   getStockMovementHistory: ['stock_movement', 'read'],
-  getRevenueOverview: ['reports', 'read'],
-  getRevenueSeries: ['reports', 'read'],
-  getRevenueByPaymentMethod: ['reports', 'read'],
-  getRevenueByStaff: ['reports', 'read'],
-  getTopProducts: ['reports', 'read'],
-  getInventoryOverviewStats: ['reports', 'read'],
-  getCashflowSummary: ['reports', 'read'],
+  // Mỗi tool báo cáo đòi quyền của màn hiện cùng số liệu đó (tách khỏi `reports:read` 2026-12-17).
+  getRevenueOverview: ['reports', 'dashboard'],
+  getRevenueSeries: ['reports', 'dashboard'],
+  getRevenueByPaymentMethod: ['reports', 'summary'],
+  getRevenueByStaff: ['reports', 'staff'],
+  getTopProducts: ['reports', 'dashboard'],
+  getInventoryOverviewStats: ['reports', 'summary'],
+  getCashflowSummary: ['reports', 'cashflow'],
   getCashDrawerSessions: ['cash_drawers', 'read'],
   getTenantTickets: ['tickets', 'read'],
 };
+
+/** Tool chỉ chủ shop (và admin) được gọi, dù role có quyền tương ứng. */
+const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set(['getTenantTickets']);
 
 /** Các tool tra cứu chỉ đọc, gọi qua service sở hữu dữ liệu. */
 @Injectable()
@@ -118,6 +123,15 @@ export class AiToolsService {
   ): Promise<{ result: unknown } | { error: string }> {
     const permission = TOOL_PERMISSIONS[name];
     if (!permission) return { error: `Tool ${name} is not defined.` };
+
+    // Phản ánh chỉ của chủ shop, như `/tickets`: role cũ có thể còn giữ `tickets:read`.
+    if (
+      OWNER_ONLY_TOOLS.has(name) &&
+      user.systemRole !== SystemRole.TENANT_OWNER &&
+      user.systemRole !== SystemRole.ADMIN
+    ) {
+      return { error: 'Chỉ chủ cửa hàng được xem thông tin này.' };
+    }
 
     if (!can(user, permission[0], permission[1])) {
       return {

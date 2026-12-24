@@ -18,4 +18,18 @@ export const CashDrawerNotificationTemplates = {
     description: `Két ngày ${viDate(args.businessDate)} của ${args.branchName} vẫn chưa chốt. Vui lòng đếm tiền và chốt két trước khi mở két mới.`,
     link: `/cash-drawers/${args.sessionId}`,
   }),
+
+  /** Có người nạp thêm tiền của chủ vào két. Xem `CashDrawerSessionService.topUp`. */
+  toppedUp: (args: {
+    sessionId: string;
+    branchName: string;
+    actorName: string;
+    amount: number;
+    reason: string;
+  }): NotificationContent => ({
+    type: 'SYSTEM',
+    title: 'Nạp thêm tiền vào két',
+    description: `${args.actorName} đã nạp ${args.amount.toLocaleString('vi-VN')}đ vào két của ${args.branchName}. Lý do: ${args.reason}`,
+    link: `/cash-drawers/${args.sessionId}`,
+  }),
 };

@@ -10,6 +10,7 @@ import { OrderService } from './../src/modules/orders/orders.service';
 import { ProductService } from './../src/modules/products/products.service';
 import { SystemRole } from './../src/common/constants/system-role';
 import type { AuthUser } from './../src/common/types/auth-user.type';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 // Kiểm bán combo tại quầy và số bộ combo hiển thị (Postgres thật).
 describe('till sale of a combo (POST /orders/pos) and combo availability in search', () => {
@@ -165,6 +166,7 @@ describe('till sale of a combo (POST /orders/pos) and combo availability in sear
 
     await setStock(tableId, 5);
     await setStock(chairId, 7);
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId });
   });
 
   // Dọn xong mới đóng app: AppModule giữ cron, Redis và Socket.IO, không đóng thì jest treo.
@@ -198,6 +200,7 @@ describe('till sale of a combo (POST /orders/pos) and combo availability in sear
     });
     await prisma.productItem.deleteMany({ where });
     await prisma.product.deleteMany({ where });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where });
     await prisma.location.deleteMany({ where });
     await prisma.user.deleteMany({ where });

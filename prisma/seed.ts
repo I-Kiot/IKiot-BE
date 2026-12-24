@@ -247,9 +247,13 @@ const CATALOG: Record<
       'pack',
       'ship',
       'confirm_cash',
+      // Quyền riêng: tạo đơn tính công nợ.
+      'sell_on_credit',
     ],
     label: 'Đơn hàng',
     descriptions: {
+      sell_on_credit:
+        'Chọn "Tính công nợ" khi tạo đơn tay: khách nhận hàng rồi trả tiền sau, số chưa thu ghi thành công nợ của khách. Không áp dụng cho khách vãng lai.',
       // Người phụ trách không được miễn ở bước này (ASSIGNEE_MAY_SHIP).
       ship: 'Bấm "Bắt đầu vận chuyển" ở đơn hàng (Đã lấy hàng → Đang vận chuyển), tức xác nhận hàng đã giao cho ĐVVC: trừ tồn kho và gỡ phần hàng đang giữ cho đơn. Chỉ làm được tại kho xuất mình được phân công. Người phụ trách đơn cũng cần quyền này.',
     },
@@ -270,6 +274,23 @@ const CATALOG: Record<
         'Đánh dấu hàng hỏng, xác nhận sửa xong và huỷ / thanh lý hàng hỏng tại nơi mình làm việc. Hàng hỏng nằm ngoài tồn bán được.',
     },
   },
+  stock_units: {
+    actions: ['read', 'manage', 'move'],
+    label: 'Từng chiếc (serial)',
+    descriptions: {
+      read: 'Xem danh sách, lịch sử và đường đi của từng chiếc hàng.',
+      manage: 'Bật / tắt theo dõi từng chiếc cho một SKU.',
+      move: 'Cất hoặc chuyển từng chiếc giữa các ô kho.',
+    },
+  },
+  warehouse_layout: {
+    actions: ['read', 'update'],
+    label: 'Sơ đồ kho',
+    descriptions: {
+      read: 'Xem sơ đồ kho, vị trí và mức lấp đầy tại nơi mình làm việc.',
+      update: 'Sửa mặt bằng, kệ, ô và vị trí hàng trên sơ đồ kho.',
+    },
+  },
   subscriptions: {
     actions: ['read', 'update', 'manage'],
     label: 'Gói dịch vụ',
@@ -278,7 +299,37 @@ const CATALOG: Record<
     actions: ['create', 'read', 'update', 'delete', 'calculate', 'apply'],
     label: 'Khuyến mãi',
   },
-  reports: { actions: ['read', 'export'], label: 'Báo cáo' },
+  // `read` cũ mở mọi báo cáo một lượt; tách 2026-12-17 thành một quyền mỗi màn
+  // (migration `20261217100000_split_report_permissions`). `export` chưa route nào kiểm.
+  reports: {
+    actions: [
+      'dashboard',
+      'statistics',
+      'summary',
+      'staff',
+      'sales_journal',
+      'cashflow',
+      'unreconciled',
+      'inventory_movement',
+      'debts',
+      'export',
+    ],
+    label: 'Báo cáo',
+    descriptions: {
+      dashboard: 'Màn Tổng quan: doanh thu, đơn cần xử lý, cảnh báo tồn.',
+      statistics:
+        'Màn Thống kê: biểu đồ tăng trưởng, so sánh kỳ, giờ bán; số bán ra ở chi tiết hàng hóa.',
+      summary:
+        'Báo cáo › Tổng hợp: kết quả bán hàng, doanh thu, thu chi, tồn kho, báo cáo tài chính và xuất Excel.',
+      staff: 'Báo cáo › Nhân viên: doanh thu theo nhân viên.',
+      sales_journal: 'Báo cáo › Sổ doanh thu.',
+      cashflow: 'Báo cáo › Sổ thu chi.',
+      unreconciled:
+        'Báo cáo › Đối soát tiền: tiền shipper chưa nộp, SePay chưa xử lý, thu dư.',
+      inventory_movement: 'Báo cáo › Nhập – xuất – tồn.',
+      debts: 'Báo cáo › Công nợ khách hàng và nhà cung cấp.',
+    },
+  },
   cash_drawers: {
     // Hệ thống cũ chỉ mở và chốt ca, không sửa ca trực tiếp.
     actions: [
@@ -326,8 +377,13 @@ const CATALOG: Record<
 
   // ── Resource mới, cũ không kiểm quyền ──
   customers: {
-    actions: ['create', 'read', 'update', 'delete'],
+    // 'collect_debt' là quyền riêng: thu nợ của khách.
+    actions: ['create', 'read', 'update', 'delete', 'collect_debt'],
     label: 'Khách hàng',
+    descriptions: {
+      collect_debt:
+        'Ghi nhận khách trả nợ cho các đơn công nợ (thu theo đơn hoặc theo thứ tự cũ trước) và xem sổ công nợ của khách.',
+    },
   },
   tickets: {
     actions: ['create', 'read', 'update', 'delete'],
@@ -377,7 +433,8 @@ const CATALOG: Record<
   },
 };
 
-async function main() {
+/** Ghi dữ liệu nền (quyền, admin, gói); seed shop mẫu gọi lại hàm này. */
+export async function seedBase() {
   const rows = Object.entries(CATALOG).flatMap(
     ([resource, { actions, label, descriptions }]) =>
       actions.map((action) => ({
@@ -406,12 +463,15 @@ async function main() {
   await seedPlans();
 }
 
-main()
-  .then(async () => {
-    await prisma.$disconnect();
-  })
-  .catch(async (e) => {
-    console.error(e);
-    await prisma.$disconnect();
-    process.exit(1);
-  });
+// Chỉ tự chạy khi gọi thẳng file này; được import thì người gọi tự quyết.
+if (require.main === module) {
+  seedBase()
+    .then(async () => {
+      await prisma.$disconnect();
+    })
+    .catch(async (e) => {
+      console.error(e);
+      await prisma.$disconnect();
+      process.exit(1);
+    });
+}

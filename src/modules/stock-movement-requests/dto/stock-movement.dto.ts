@@ -3,6 +3,7 @@ import {
   ArrayNotEmpty,
   IsArray,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -21,7 +22,7 @@ export class MovementItemDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'Số lượng phải là số nguyên' })
   @Min(0, { message: 'Số lượng không được âm' })
   quantity?: number;
 
@@ -33,7 +34,7 @@ export class MovementItemDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'Số lượng thực nhận phải là số nguyên' })
   @Min(0, { message: 'Số lượng thực nhận không được âm' })
   receivedQuantity?: number;
 
@@ -88,9 +89,18 @@ export class ReceiveMovementItemDto {
   productItemId: string;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsInt({ message: 'Số lượng thực nhận phải là số nguyên' })
   @Min(0, { message: 'Số lượng thực nhận không được âm' })
   receivedQuantity: number;
+
+  /**
+   * Phiếu nhập NCC, SKU theo dõi từng chiếc: serial thật của hãng cho các chiếc nhận về (nhập danh sách hoặc quét từng cái).
+   * Ít hơn số thực nhận thì các chiếc còn lại tự sinh mã; nhiều hơn là lỗi. Phiếu chuyển kho không dùng, xem `serials`.
+   */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  manufacturerSerials?: string[];
 }
 
 export class ReceiveMovementDto {
@@ -99,6 +109,25 @@ export class ReceiveMovementDto {
   @ValidateNested({ each: true })
   @Type(() => ReceiveMovementItemDto)
   details: ReceiveMovementItemDto[];
+
+  /** Ghi chú khi nhận thiếu, lưu vào sổ kho cùng số thiếu. */
+  @IsOptional()
+  @IsString()
+  note?: string;
+
+  /** Serial các chiếc nhận về (SKU theo dõi từng chiếc); không gửi thì hệ thống tự chọn. */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  serials?: string[];
+}
+
+/** Body xuất chuyển kho: serial đã quét (tuỳ chọn), thiếu thì hệ thống tự chọn theo FIFO. */
+export class ShipMovementDto {
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  serials?: string[];
 }
 
 export class QueryStockMovementDto extends PaginationQueryDto {

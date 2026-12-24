@@ -29,6 +29,11 @@ export class QueryShipmentDto extends PaginationQueryDto {
   @IsUUID('4', { message: 'Shipper không hợp lệ' })
   driverId?: string;
 
+  /** Nơi xuất hàng (chi nhánh hoặc kho) của kiện, theo ô chọn nơi ở thanh bên. Chỉ thu hẹp `visibleWhere`. */
+  @IsOptional()
+  @IsUUID('4', { message: 'Nơi xuất hàng không hợp lệ' })
+  locationId?: string;
+
   /** Ngày tạo từ (gồm cả ngày này), `YYYY-MM-DD`. */
   @IsOptional()
   @Matches(LOCAL_DAY, { message: 'Ngày bắt đầu phải có dạng YYYY-MM-DD' })

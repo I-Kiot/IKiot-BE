@@ -10,6 +10,7 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { can } from '../../common/utils/permission';
 import { sameValues, valueMap } from './product-attributes';
 import { recordPriceChange } from './product-price-history';
+import { assertSkuFree } from './assert-sku-free';
 
 export type AttributeChange = { attributeId: string; value: string };
 
@@ -30,6 +31,10 @@ export class ProductVariantService {
     baseItemId: string,
     changes: AttributeChange[],
     retailPrice?: number,
+    /** Tên phiên bản cho SKU mới; bỏ qua nếu bộ thuộc tính đã có SKU. */
+    variantName?: string,
+    /** SKU người dùng tự đặt cho SKU mới; bỏ trống thì tự sinh `<SKU gốc>-V<n>`. */
+    variantSku?: string,
   ): Promise<ResolvedVariant> {
     const base = await this.loadBase(tenantId, baseItemId);
     if (!base) {
@@ -88,6 +93,8 @@ export class ProductVariantService {
           attributes,
           retailPrice,
           user.userId,
+          variantName?.trim() || undefined,
+          variantSku?.trim() || undefined,
         );
         created = true;
       }
@@ -131,6 +138,8 @@ export class ProductVariantService {
     attributes: Map<string, { id: string; name: string; position: number }>,
     retailPrice: number | undefined,
     actorId: string,
+    variantName?: string,
+    variantSku?: string,
   ): Promise<string> {
     const freeDetails = base.details.filter((detail) => !detail.attributeId);
     return this.prisma.$transaction(async (tx) => {
@@ -150,14 +159,16 @@ export class ProductVariantService {
       const used = new Set(taken.flatMap((row) => [row.sku, row.productCode]));
       let n = 1;
       while (used.has(`${stem}-V${n}`)) n++;
+      const code = variantSku ?? `${stem}-V${n}`;
+      if (variantSku) await assertSkuFree(tx, base.tenantId, code);
 
       const item = await tx.productItem.create({
         data: {
           tenantId: base.tenantId,
           productId: base.productId,
-          productName: base.productName,
-          productCode: `${stem}-V${n}`,
-          sku: `${stem}-V${n}`,
+          productName: variantName ?? base.productName,
+          productCode: code,
+          sku: code,
           description: base.description,
           retailPrice: retailPrice ?? base.retailPrice,
           costPrice: base.costPrice,
@@ -165,6 +176,8 @@ export class ProductVariantService {
           warrantyPeriod: base.warrantyPeriod,
           vat: base.vat,
           itemType: base.itemType,
+          // Kế thừa cách theo dõi của SKU gốc, nếu không biến thể mới luôn là NONE.
+          trackingMode: base.trackingMode,
           allowCustomization: base.allowCustomization,
           customLeadTimeDays: base.customLeadTimeDays,
           lengthCm: base.lengthCm,

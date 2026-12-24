@@ -16,6 +16,7 @@ import {
 } from './../src/common/constants/inventory-ledger';
 import { assertMoneyInvariants } from './helpers/money-invariants';
 import { deleteTenantMoneyTrail } from './helpers/cleanup-money';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Smoke test các module đã port (Postgres thật). */
 jest.setTimeout(120_000);
@@ -910,6 +911,12 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     expect(created.body.data.status).toBe('PENDING');
 
     await http()
+      .patch(`/stock-movements/${created.body.data.id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
+
+    await http()
       .patch(`/stock-movements/${created.body.data.id}/receive`)
       .set(auth())
       .send({ details: [{ productItemId: itemBId, receivedQuantity: 60 }] })
@@ -974,6 +981,13 @@ describe('smoke: products / inventory / staff / stock movements', () => {
       })
       .expect(201);
 
+    // Nhân viên chỉ nhận được sau khi chủ shop chuyển đơn sang đang vận chuyển.
+    await http()
+      .patch(`/stock-movements/${created.body.data.id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
+
     const login = await loginOk({
       phoneNumber: PHONE_STAFF,
       password: 'newpass123',
@@ -1004,6 +1018,11 @@ describe('smoke: products / inventory / staff / stock movements', () => {
         details: [{ productItemId: itemBId, quantity: 1, importPrice: 100000 }],
       })
       .expect(201);
+    await http()
+      .patch(`/stock-movements/${again.body.data.id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
     await http()
       .patch(`/stock-movements/${again.body.data.id}/receive`)
       .set(auth(login.body.data.accessToken))
@@ -1056,6 +1075,11 @@ describe('smoke: products / inventory / staff / stock movements', () => {
       })
       .expect(201);
     const id = created.body.data.id as string;
+    await http()
+      .patch(`/stock-movements/${id}/ship`)
+      .set(auth())
+      .send({})
+      .expect(200);
     const receive = () =>
       http()
         .patch(`/stock-movements/${id}/receive`)
@@ -1154,16 +1178,25 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     });
     expect(Number(total._sum.amount)).toBe(Number(supplier.outstandingDebt));
 
-    // Trả nợ tiền mặt từ két của kho.
-    const drawerPaid = await http()
+    // Kho không có két; trả nợ từ két thì chi nhánh phải đang mở két.
+    await http()
       .post(`/suppliers/${supplierId}/payments`)
       .set(auth())
       .send({ amount: 50000, locationId: warehouseId })
+      .expect(400);
+    await http()
+      .post(`/suppliers/${supplierId}/payments`)
+      .set(auth())
+      .send({ amount: 50000, locationId: branchId })
+      .expect(409);
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
+    const drawerPaid = await http()
+      .post(`/suppliers/${supplierId}/payments`)
+      .set(auth())
+      .send({ amount: 50000, locationId: branchId })
       .expect(200);
     expect(drawerPaid.body.data.paymentTransaction.fund).toBe('DRAWER');
-    expect(drawerPaid.body.data.paymentTransaction.locationId).toBe(
-      warehouseId,
-    );
+    expect(drawerPaid.body.data.paymentTransaction.locationId).toBe(branchId);
 
     // Sổ chỉ ghi thêm: UPDATE bị trigger chặn.
     await expect(
@@ -1200,6 +1233,25 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     expect(Number(prices.body.data[0].fromValue)).toBe(200000);
     expect(Number(prices.body.data[0].toValue)).toBe(205000);
     expect(prices.body.data[0].changedBy.id).toBe(ownerId);
+    // Lọc theo ngày: ngày lịch Việt Nam hôm nay có cả hai lần đổi, hôm qua thì không có.
+    const todayVn = new Date(Date.now() + 7 * 3_600_000)
+      .toISOString()
+      .slice(0, 10);
+    const yesterdayVn = new Date(Date.now() + 7 * 3_600_000 - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const pricesToday = await http()
+      .get(`/products/items/${itemAId}/price-history`)
+      .query({ field: 'RETAIL_PRICE', fromDate: todayVn, toDate: todayVn })
+      .set(auth())
+      .expect(200);
+    expect(pricesToday.body.data).toHaveLength(2);
+    const pricesBefore = await http()
+      .get(`/products/items/${itemAId}/price-history`)
+      .query({ toDate: yesterdayVn })
+      .set(auth())
+      .expect(200);
+    expect(pricesBefore.body.data).toHaveLength(0);
     // Trả giá về như cũ: các ca bán hàng phía sau tính tiền theo giá này.
     await http()
       .patch(`/products/items/${itemAId}`)
@@ -1214,6 +1266,144 @@ describe('smoke: products / inventory / staff / stock movements', () => {
       })
       .expect(200);
     note('supplier debt ledger + price history: OK');
+  });
+
+  it('deletes an attribute only when no other variant uses it', async () => {
+    const size = await http()
+      .post(`/products/${productId}/attributes`)
+      .set(auth())
+      .send({ name: 'Size', unit: 'cỡ' })
+      .expect(201);
+    const sizeId: string = size.body.data.id;
+    await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({
+        productDetails: [
+          { name: 'Màu', value: 'Đỏ' },
+          { name: 'Size', value: 'M' },
+        ],
+      })
+      .expect(200);
+    await http()
+      .patch(`/products/items/${itemBId}`)
+      .set(auth())
+      .send({ productDetails: [{ name: 'Size', value: 'L' }] })
+      .expect(200);
+
+    // Phiên bản xanh còn giá trị Size: không xoá được từ màn của phiên bản đỏ.
+    const refused = await http()
+      .delete(`/products/${productId}/attributes/${sizeId}`)
+      .query({ itemId: itemAId })
+      .set(auth())
+      .expect(409);
+    expect(refused.body.code).toBe('PRODUCT_ATTRIBUTE_IN_USE');
+
+    await http()
+      .patch(`/products/items/${itemBId}`)
+      .set(auth())
+      .send({ productDetails: [] })
+      .expect(200);
+    await http()
+      .delete(`/products/${productId}/attributes/${sizeId}`)
+      .query({ itemId: itemAId })
+      .set(auth())
+      .expect(200);
+
+    const detail = await http()
+      .get(`/products/${productId}`)
+      .set(auth())
+      .expect(200);
+    expect(
+      detail.body.data.attributes.map((a: { name: string }) => a.name),
+    ).not.toContain('Size');
+    const red = detail.body.data.items.find((i: any) => i.id === itemAId);
+    expect(red.details.map((d: { name: string }) => d.name)).toEqual(['Màu']);
+
+    const missing = await http()
+      .delete(`/products/${productId}/attributes/${sizeId}`)
+      .set(auth())
+      .expect(404);
+    expect(missing.body.code).toBe('PRODUCT_ATTRIBUTE_NOT_FOUND');
+    note('attribute delete guard: OK');
+  });
+
+  it('refuses an edit made on a stale copy (optimistic lock)', async () => {
+    // Hai người cùng mở phiên bản đỏ: cùng một `updatedAt`.
+    const opened = await http()
+      .get(`/products/${productId}`)
+      .set(auth())
+      .expect(200);
+    const red = opened.body.data.items.find((i: any) => i.id === itemAId);
+    const seen: string = red.updatedAt;
+
+    // Người thứ nhất lưu.
+    const first = await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({ description: 'Sửa lần 1', expectedUpdatedAt: seen })
+      .expect(200);
+    expect(first.body.data.updatedAt).not.toBe(seen);
+
+    // Người thứ hai lưu trên bản cũ: thua, mô tả giữ của người thứ nhất.
+    const stale = await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({ description: 'Sửa lần 2', expectedUpdatedAt: seen })
+      .expect(409);
+    expect(stale.body.code).toBe('PRODUCT_EDIT_STALE');
+
+    // Tải lại rồi lưu thì được.
+    await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({
+        description: 'Sửa lần 2',
+        expectedUpdatedAt: first.body.data.updatedAt,
+      })
+      .expect(200);
+
+    // Hai lần sửa cùng lúc trên cùng một bản: đúng một lần thắng.
+    const now = await http()
+      .get(`/products/${productId}`)
+      .set(auth())
+      .expect(200);
+    const race = await Promise.all(
+      ['A', 'B'].map((tag) =>
+        http()
+          .patch(`/products/items/${itemAId}`)
+          .set(auth())
+          .send({
+            description: `Đua ${tag}`,
+            expectedUpdatedAt: now.body.data.items.find(
+              (i: any) => i.id === itemAId,
+            ).updatedAt,
+          }),
+      ),
+    );
+    expect(race.map((r) => r.status).sort()).toEqual([200, 409]);
+
+    // Sản phẩm cũng vậy.
+    const productSeen: string = now.body.data.updatedAt;
+    await http()
+      .patch(`/products/${productId}`)
+      .set(auth())
+      .send({ isManufacturable: false, expectedUpdatedAt: productSeen })
+      .expect(200);
+    const staleProduct = await http()
+      .patch(`/products/${productId}`)
+      .set(auth())
+      .send({ isManufacturable: true, expectedUpdatedAt: productSeen })
+      .expect(409);
+    expect(staleProduct.body.code).toBe('PRODUCT_EDIT_STALE');
+
+    // Không gửi expectedUpdatedAt thì như cũ (nhập file, app cũ).
+    await http()
+      .patch(`/products/items/${itemAId}`)
+      .set(auth())
+      .send({ description: null })
+      .expect(200);
+    note('optimistic lock on product / item edit: OK');
   });
 
   it('runs an ADJUST stocktake', async () => {
@@ -1351,9 +1541,9 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     );
   });
 
-  it('prices a sale from the catalogue, whatever the till claims', async () => {
-    // Server không tin giá client gửi.
-    await topUp(branchId, itemAId, 2);
+  it('computes the total on the server; a negotiated unit price is recorded, a claimed total is not', async () => {
+    // Từ 2026-12-14 quầy nhận giá thoả thuận (`items[].unitPrice`) như form tạo đơn; tổng tiền vẫn do server tính.
+    await topUp(branchId, itemAId, 4);
 
     const sale = await http()
       .post('/orders/pos')
@@ -1362,13 +1552,30 @@ describe('smoke: products / inventory / staff / stock movements', () => {
         branchId,
         paymentMethod: 'CASH',
         customerPay: 400_000,
-        items: [{ productItemId: itemAId, quantity: 2, unitPrice: 1 }],
+        grandTotal: 1,
+        items: [{ productItemId: itemAId, quantity: 2, unitPrice: 150_000 }],
       })
       .expect(201);
 
-    expect(sale.body.data.order.grandTotal).toBe(400_000);
-    expect(sale.body.data.order.items[0].unitPrice).toBe(200_000);
-    note('POST /orders với unitPrice: 1 → server vẫn tính 200.000/đơn vị OK');
+    expect(sale.body.data.order.grandTotal).toBe(300_000);
+    expect(sale.body.data.order.items[0].unitPrice).toBe(150_000);
+    note(
+      'POST /orders/pos: giá thoả thuận 150.000 được ghi, grandTotal client gửi bị bỏ OK',
+    );
+
+    const listed = await http()
+      .post('/orders/pos')
+      .set(auth())
+      .send({
+        branchId,
+        paymentMethod: 'CASH',
+        customerPay: 400_000,
+        items: [{ productItemId: itemAId, quantity: 2 }],
+      })
+      .expect(201);
+    expect(listed.body.data.order.grandTotal).toBe(400_000);
+    expect(listed.body.data.order.items[0].unitPrice).toBe(200_000);
+    note('POST /orders/pos không gửi đơn giá → giá bán lẻ 200.000 OK');
 
     // Giảm tay cả đơn không vượt giá trị đơn.
     await topUp(branchId, itemAId, 1);
@@ -2518,6 +2725,8 @@ describe('smoke: products / inventory / staff / stock movements', () => {
   });
 
   it('runs a cash drawer through a full day, including a handover', async () => {
+    // Bỏ két mở tạm cho các đơn phía trên: kịch bản này tự mở két đầu tiên của chi nhánh.
+    await clearDrawers(prisma, tenantId);
     // Nhân viên cần quyền quầy cho kịch bản này.
     await http()
       .patch(`/roles/${roleId}`)
@@ -3824,13 +4033,13 @@ describe('smoke: products / inventory / staff / stock movements', () => {
     });
     const staffToken = staffLogin.body.data.accessToken;
 
-    // Không có reports:read thì guard chặn dashboard trước khi chạy bất kỳ bước phạm vi nào.
+    // Không có quyền báo cáo nào thì guard chặn dashboard trước khi chạy bất kỳ bước phạm vi nào.
     await http().get('/stats/overview').set(auth(staffToken)).expect(403);
 
     await http()
       .patch(`/roles/${roleId}`)
       .set(auth())
-      .send({ permissions: [{ resource: 'reports', action: 'read' }] })
+      .send({ permissions: [{ resource: 'reports', action: 'dashboard' }] })
       .expect(200);
 
     // Tài khoản được phân công chỉ xem được địa điểm của mình.

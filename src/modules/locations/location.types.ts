@@ -1,4 +1,5 @@
 import type { QuotaField } from '../subscriptions/subscriptions.service';
+import type { LocationBlocker } from './location-dependents';
 import type { LocationType } from '../../common/constants/location-type';
 import type { Prisma } from '../../../generated/prisma/client';
 
@@ -26,7 +27,7 @@ export interface LocationMessages {
   alreadyDeleted: string;
   /** The noun in "đã đạt giới hạn <...> của gói dịch vụ". */
   quotaLabel: string;
-  staffStillAttached: (count: number) => string;
+  hasDependents: (blockers: LocationBlocker[]) => string;
   staffNotEligible: string;
   staffPostedElsewhere: string;
 }

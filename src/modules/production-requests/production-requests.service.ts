@@ -68,6 +68,9 @@ import { productionStateForPairs } from './production-list.loader';
 import { orderableLinesOf } from './production-orderable';
 import { computeStockChecks } from '../orders/stock-check';
 import { ProductVariantService } from '../products/product-variant.service';
+import { parseManufacturerSerials } from '../stock-units/serial-code';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { UnitEventType } from '../../common/constants/stock-unit';
 import {
   OrderEventRefType,
   OrderEventType,
@@ -122,6 +125,7 @@ export const DETAIL_INCLUDE = {
           productId: true,
           sku: true,
           productName: true,
+          trackingMode: true,
           costPrice: true,
           retailPrice: true,
           images: IMAGE_SELECT,
@@ -262,6 +266,7 @@ export class ProductionRequestService {
     private readonly suppliers: SupplierService,
     private readonly productionList: ProductionListService,
     private readonly variants: ProductVariantService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   async findAll(user: AuthUser, query: QueryProductionRequestDto) {
@@ -323,7 +328,9 @@ export class ProductionRequestService {
       user,
       tenantId,
       dto.items,
-      await this.prepareLines(tenantId, dto.items),
+      await this.prepareLines(tenantId, dto.items, new Set(), undefined, {
+        allowOverOrder: dto.confirmOverOrder === true,
+      }),
     );
 
     const data = {
@@ -392,6 +399,7 @@ export class ProductionRequestService {
             dto.items,
             skusAlreadyOnRequest,
             id,
+            { allowOverOrder: dto.confirmOverOrder === true },
           ),
         )
       : null;
@@ -437,7 +445,9 @@ export class ProductionRequestService {
       user,
       tenantId,
       [dto],
-      await this.prepareLines(tenantId, [dto]),
+      await this.prepareLines(tenantId, [dto], new Set(), undefined, {
+        allowOverOrder: dto.confirmOverOrder === true,
+      }),
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -715,6 +725,23 @@ export class ProductionRequestService {
       });
     }
 
+    // Serial hãng: mỗi dòng không quá số về, không mã nào lặp giữa các dòng; hàng đạt nhận trước, hàng lỗi nhận phần còn lại.
+    const serialsByLine = new Map<string, string[]>();
+    for (const entry of arriving) {
+      const parsed = parseManufacturerSerials(entry.manufacturerSerials);
+      if (parsed.length > entry.receivedQuantity) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_COUNT_EXCEEDS,
+          message: `${parsed.length} serials for ${entry.receivedQuantity} received`,
+          max: entry.receivedQuantity,
+        });
+      }
+      if (parsed.length > 0) {
+        serialsByLine.set(entry.productionRequestItemId, parsed);
+      }
+    }
+    parseManufacturerSerials([...serialsByLine.values()].flat());
+
     // Hàng lỗi nằm lại nơi nhận, thành lô hỏng ngoài `stock` (2026-11-26), không còn kho hàng hỏng riêng.
     const defectLocationId = request.locationId;
 
@@ -829,6 +856,22 @@ export class ProductionRequestService {
           movement.details.map((d) => [d.productionRequestItemId, d.id]),
         );
 
+        const serialItems = await this.units.serialItemIds(
+          tx,
+          tenantId,
+          priced.map((p) => p.line.productItemId),
+        );
+        for (const p of priced) {
+          if (
+            serialsByLine.has(p.line.id) &&
+            !serialItems.has(p.line.productItemId)
+          ) {
+            throw new BadRequestException({
+              code: ErrorCode.STOCK_UNIT_SERIAL_NOT_TRACKED,
+              message: `${p.line.productItem.sku ?? p.line.productItemId} is not tracked per unit, so it takes no manufacturer serials`,
+            });
+          }
+        }
         for (const p of priced) {
           const lot = {
             tenantId,
@@ -847,7 +890,7 @@ export class ProductionRequestService {
           };
           if (p.good > 0) {
             // Tăng tồn; hàng làm riêng gắn với dòng đơn của nó.
-            await this.inventory.openLot(tx, {
+            const opened = await this.inventory.openLot(tx, {
               ...lot,
               locationId: request.locationId,
               quantity: p.good,
@@ -856,15 +899,50 @@ export class ProductionRequestService {
                 : null,
               ledger: { ...ledger, type: InventoryTxType.IMPORT },
             });
+            // SKU SERIAL: mỗi chiếc hàng đạt thành một record.
+            if (serialItems.has(p.line.productItemId)) {
+              await this.mintReceived(tx, {
+                tenantId,
+                productItemId: p.line.productItemId,
+                lotId: opened.lotId,
+                locationId: request.locationId,
+                quantity: p.good,
+                isSellable: true,
+                movementId: movement.id,
+                actorId: user.userId,
+                receivedAt: now,
+                manufacturerSerials: (serialsByLine.get(p.line.id) ?? []).slice(
+                  0,
+                  p.good,
+                ),
+              });
+            }
           }
           if (p.defect > 0) {
-            await this.inventory.openLot(tx, {
+            const opened = await this.inventory.openLot(tx, {
               ...lot,
               locationId: defectLocationId,
               quantity: p.defect,
               isSellable: false,
               ledger: { ...ledger, type: InventoryTxType.DEFECT },
             });
+            // Hàng lỗi vẫn là chiếc, nằm ở lô hỏng (isSellable = false).
+            if (serialItems.has(p.line.productItemId)) {
+              await this.mintReceived(tx, {
+                tenantId,
+                productItemId: p.line.productItemId,
+                lotId: opened.lotId,
+                locationId: defectLocationId,
+                quantity: p.defect,
+                isSellable: false,
+                movementId: movement.id,
+                actorId: user.userId,
+                manufacturerSerials: (serialsByLine.get(p.line.id) ?? []).slice(
+                  p.good,
+                ),
+                receivedAt: now,
+              });
+            }
           }
         }
 
@@ -972,6 +1050,7 @@ export class ProductionRequestService {
     skusAlreadyOnRequest: ReadonlySet<string> = new Set(),
     /** Bỏ các dòng hiện có của YCSX đang sửa. */
     excludeRequestId?: string,
+    options: { allowOverOrder?: boolean } = {},
   ): Promise<PreparedLine[]> {
     if (lines.length === 0) {
       throw new BadRequestException({
@@ -1093,6 +1172,7 @@ export class ProductionRequestService {
       prepared,
       orderItems,
       excludeRequestId,
+      options.allowOverOrder === true,
     );
     return prepared;
   }
@@ -1103,6 +1183,8 @@ export class ProductionRequestService {
     prepared: PreparedLine[],
     orderItems: OrderItemForGuard[],
     excludeRequestId?: string,
+    /** Người dùng đã xác nhận đặt dư: vẫn tính, nhưng không chặn (xưởng làm theo lô cho đỡ công và vận chuyển). */
+    allowOverOrder = false,
   ) {
     if (orderItems.length === 0) return;
     const byOrder = new Map<
@@ -1135,7 +1217,7 @@ export class ProductionRequestService {
       state,
     );
     const excess = productionExcessOf(prepared, lines);
-    if (!excess) return;
+    if (!excess || allowOverOrder) return;
     const row = orderItems.find((r) => r.id === excess.orderItemId)!;
     const line = lines.get(excess.orderItemId)!;
     const coveredBy = [
@@ -1180,6 +1262,8 @@ export class ProductionRequestService {
         line.productItemId,
         changes,
         line.retailPrice,
+        line.variantName,
+        line.variantSku,
       );
       result.push({
         ...prepared[index],
@@ -1309,6 +1393,38 @@ export class ProductionRequestService {
       : new BadRequestException(rule);
   }
 
+  /** Sinh chiếc RECEIVE cho lô vừa mở khi nhận hàng xưởng. */
+  private mintReceived(
+    tx: Prisma.TransactionClient,
+    a: {
+      tenantId: string;
+      productItemId: string;
+      lotId: string;
+      locationId: string;
+      quantity: number;
+      isSellable: boolean;
+      movementId: string;
+      actorId: string;
+      receivedAt: Date;
+      manufacturerSerials?: readonly string[];
+    },
+  ) {
+    return this.units.mint(tx, {
+      tenantId: a.tenantId,
+      productItemId: a.productItemId,
+      lotId: a.lotId,
+      locationId: a.locationId,
+      quantity: a.quantity,
+      isSellable: a.isSellable,
+      type: UnitEventType.RECEIVE,
+      ref: { type: InventoryRefType.STOCK_MOVEMENT, id: a.movementId },
+      actorId: a.actorId,
+      autoAssigned: true,
+      receivedAt: a.receivedAt,
+      manufacturerSerials: a.manufacturerSerials,
+    });
+  }
+
   private qtyExceeds(line: RequestRow['items'][number]) {
     return new BadRequestException({
       code: ErrorCode.IMPORT_PRODUCTION_QTY_EXCEEDS,
@@ -1419,6 +1535,7 @@ export class ProductionRequestService {
         productId: line.productItem.productId,
         sku: line.productItem.sku,
         productName: line.productItem.productName,
+        trackingMode: line.productItem.trackingMode,
         retailPrice: Number(line.productItem.retailPrice),
         attributes: line.productItem.details.map(
           ({ attributeId, name, value }) => ({

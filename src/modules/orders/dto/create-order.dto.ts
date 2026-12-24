@@ -10,6 +10,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -17,6 +18,7 @@ import {
   FulfillmentType,
   ORDER_PRIORITIES,
 } from '../../../common/constants/order-status';
+import { PaymentTerms } from '../../../common/constants/customer-debt';
 import { DEPOSIT_METHODS } from '../../../common/constants/payment-method';
 import { AppliedPromotionDto } from './order.dto';
 import { OrderItemCustomizationDto } from './order-item-customization.dto';
@@ -29,6 +31,8 @@ export const JOURNEY_FULFILLMENT_TYPES: readonly string[] = [
   FulfillmentType.STORE_PICKUP,
   FulfillmentType.HOME_DELIVERY,
 ];
+
+const PAYMENT_TERMS_VALUES: readonly string[] = Object.values(PaymentTerms);
 
 export const DepositType = {
   AMOUNT: 'AMOUNT',
@@ -226,4 +230,18 @@ export class CreateOrderDto {
   @IsOptional()
   @IsString()
   note?: string;
+
+  /** Điều khoản thanh toán, bỏ trống là NORMAL. CREDIT cần quyền `orders:sell_on_credit` và khách thật. */
+  @IsOptional()
+  @IsIn(PAYMENT_TERMS_VALUES, {
+    message: `paymentTerms phải là ${PAYMENT_TERMS_VALUES.join(', ')}`,
+  })
+  paymentTerms?: PaymentTerms;
+
+  /** Hạn khách trả nợ (`YYYY-MM-DD`), không bắt buộc; chỉ có nghĩa với CREDIT. */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'debtDueDate phải có dạng YYYY-MM-DD',
+  })
+  debtDueDate?: string;
 }

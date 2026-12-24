@@ -11,6 +11,7 @@ const seg = (over: Partial<CashSegment>): CashSegment => ({
   cashIn: 0,
   cashOut: 0,
   netCash: 0,
+  topUp: 0,
   expected: 0,
   variance: 0,
   movementCount: 0,

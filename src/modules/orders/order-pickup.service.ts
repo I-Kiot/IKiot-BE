@@ -8,6 +8,8 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { InventoryService } from '../inventories/inventories.service';
 import { InvoiceService } from '../invoices/invoices.service';
+import { CustomerDebtService } from '../customers/customer-debt.service';
+import { PaymentTerms } from '../../common/constants/customer-debt';
 import { OrderService } from './orders.service';
 import { assertOrderStepAccess, OrderStepPermission } from './order-handler';
 import { PickupCollectDto } from './dto/pickup-collect.dto';
@@ -56,6 +58,8 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import type { Prisma } from '../../../generated/prisma/client';
 import { OrderEventType } from '../../common/constants/order-event-type';
 import { recordOrderEvent, userActor } from './order-events';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { pickUnitsToShip, sellPickedUnits } from './order-ship-units';
 
 // Xuất lại các hàm huỷ khoản từ `payment-cancel.ts`.
 export { cancelData, cancelCounterQr } from './payment-cancel';
@@ -68,6 +72,8 @@ export class OrderPickupService {
     private readonly inventory: InventoryService,
     private readonly orders: OrderService,
     private readonly invoices: InvoiceService,
+    private readonly units: StockUnitLedger,
+    private readonly customerDebt: CustomerDebtService,
   ) {}
 
   /** Nạp đơn đã đóng gói và kiểm có giao cho khách được không. */
@@ -82,6 +88,7 @@ export class OrderPickupService {
         assigneeId: true,
         branchId: true,
         grandTotal: true,
+        paymentTerms: true,
         updatedAt: true,
         note: true,
         payments: {
@@ -349,8 +356,10 @@ export class OrderPickupService {
         message: 'The order has no packed fulfillment to hand over',
       });
     }
+    // Đơn công nợ giao được dù còn tiền: phần còn lại thành nợ của khách.
+    const onCredit = order.paymentTerms === PaymentTerms.CREDIT;
     const amountDue = pickupAmountDue(order.grandTotal, order.payments);
-    if (amountDue > 0) {
+    if (amountDue > 0 && !onCredit) {
       throw new ConflictException({
         code: ErrorCode.ORDER_PICKUP_BALANCE_DUE,
         message: `${amountDue} is still due; collect it before handing the goods over`,
@@ -363,14 +372,24 @@ export class OrderPickupService {
       await this.lockPickupOrder(tx, tenantId, id);
       const fresh = await tx.payment.findMany({
         where: { orderId: id, tenantId },
-        select: { kind: true, status: true, amount: true },
+        select: {
+          id: true,
+          kind: true,
+          method: true,
+          status: true,
+          amount: true,
+        },
       });
       const dueNow = pickupAmountDue(order.grandTotal, fresh);
-      if (dueNow > 0) {
+      if (dueNow > 0 && !onCredit) {
         throw new ConflictException({
           code: ErrorCode.ORDER_PICKUP_BALANCE_DUE,
           message: `${dueNow} is still due; collect it before handing the goods over`,
         });
+      }
+      // Đơn công nợ: huỷ mã QR đang mở để tiền không vào đơn sau khi giao (chỉ thu nợ mới được).
+      if (onCredit) {
+        await cancelCounterQr(tx, openCounterQr(fresh), user.userId, now);
       }
       const claimed = await tx.order.updateMany({
         where: {
@@ -381,6 +400,8 @@ export class OrderPickupService {
         },
         data: {
           ...completedData(now),
+          // Khách nhận hàng tại quầy.
+          deliveredAt: now,
           shippedById: user.userId,
           shippedAt: now,
           ...(dto.receiverName || dto.note
@@ -396,16 +417,31 @@ export class OrderPickupService {
       }
 
       // Trừ hàng khoá từng dòng có điều kiện.
+      const serialItems = await this.units.serialItemIds(
+        tx,
+        tenantId,
+        fulfillment.items.map((item) => item.orderItem.productItemId),
+      );
       for (const item of fulfillment.items) {
+        const label =
+          item.orderItem.sku ?? item.orderItem.productName ?? item.orderItemId;
+        // SKU theo dõi từng chiếc: rút đúng lô của các chiếc đã chọn.
+        const shipped = serialItems.has(item.orderItem.productItemId)
+          ? await pickUnitsToShip(tx, this.units, {
+              tenantId,
+              productItemId: item.orderItem.productItemId,
+              locationId: fulfillment.locationId,
+              quantity: item.quantity,
+              orderItemId: item.orderItemId,
+              label,
+            })
+          : null;
         await this.inventory.shipLockedStock(tx, {
           tenantId,
           locationId: fulfillment.locationId,
           productItemId: item.orderItem.productItemId,
           quantity: item.quantity,
-          label:
-            item.orderItem.sku ??
-            item.orderItem.productName ??
-            item.orderItemId,
+          label,
           ledger: {
             type: InventoryTxType.SALE,
             referenceType: InventoryRefType.ORDER,
@@ -413,7 +449,15 @@ export class OrderPickupService {
             orderItemId: item.orderItemId,
             createdById: user.userId,
           },
+          pinnedLots: shipped?.pinnedLots,
         });
+        if (shipped) {
+          await sellPickedUnits(tx, this.units, shipped.picks, {
+            orderId: id,
+            orderItemId: item.orderItemId,
+            actorId: user.userId,
+          });
+        }
       }
       await tx.orderItem.updateMany({
         where: {
@@ -451,6 +495,11 @@ export class OrderPickupService {
         source: SalesJournalSource.PICKUP_HAND_OVER,
       });
       await this.invoices.issueForOrder(tx, id, user.userId);
+      // Đơn công nợ: phần chưa thu thành nợ của khách (no-op với đơn thường).
+      await this.customerDebt.charge(tx, {
+        orderId: id,
+        actor: userActor(user),
+      });
     });
 
     return { order: await this.orders.findOne(user, tenantId, id) };

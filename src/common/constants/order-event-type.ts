@@ -35,6 +35,10 @@ export const OrderEventType = {
   REFUNDED: 'REFUNDED',
   /** Chủ shop giữ lại tiền treo của đơn đã kết thúc. */
   HELD_KEPT: 'HELD_KEPT',
+  /** Đơn công nợ ghi nợ lúc giao. */
+  DEBT_CHARGED: 'DEBT_CHARGED',
+  /** Thu một phần / hết nợ của đơn công nợ. */
+  DEBT_PAID: 'DEBT_PAID',
 } as const;
 
 export type OrderEventType =

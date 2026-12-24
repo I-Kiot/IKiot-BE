@@ -5,6 +5,7 @@ import {
   IsNotEmpty,
   IsNumber,
   IsOptional,
+  MaxLength,
   IsString,
   IsUrl,
   IsUUID,
@@ -39,6 +40,20 @@ export class OrderItemSpecDto {
 
 /** Thông số đã thoả thuận của một dòng, gửi nguyên khối mỗi lần. */
 export class OrderItemCustomizationDto {
+  /** Tên phiên bản của SKU làm riêng; bỏ trống thì dùng tên SKU gốc. */
+  @IsOptional()
+  @IsString()
+  @Transform(trim)
+  @MaxLength(200)
+  variantName?: string;
+
+  /** SKU của SKU làm riêng; bỏ trống thì tự sinh `<SKU gốc>-C<mã>`. */
+  @IsOptional()
+  @IsString()
+  @Transform(trim)
+  @MaxLength(100)
+  variantSku?: string;
+
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

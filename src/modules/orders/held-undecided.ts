@@ -49,7 +49,7 @@ export async function loadHeldUndecided(
 
 /** SQL tính tiền shop đang giữ của đơn. */
 export const HELD_NET_SQL = Prisma.sql`((
-  SELECT COALESCE(SUM(CASE WHEN p.kind IN ('FULL', 'DEPOSIT', 'BALANCE') THEN p.amount
+  SELECT COALESCE(SUM(CASE WHEN p.kind IN ('FULL', 'DEPOSIT', 'BALANCE', 'DEBT') THEN p.amount
                            WHEN p.kind IN ('REFUND', 'CHANGE') THEN -p.amount ELSE 0 END), 0)
   FROM payments p WHERE p.order_id = o.id AND p.status = 'PAID')
   + CASE WHEN EXISTS (SELECT 1 FROM payments d WHERE d.order_id = o.id AND d.kind = 'DEPOSIT' AND d.status = 'PAID')

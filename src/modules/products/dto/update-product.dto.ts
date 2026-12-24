@@ -3,6 +3,7 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsISO8601,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -14,6 +15,11 @@ import { ProductAttributeDto, ProductImageDto } from './product-item.dto';
 
 /** Body sửa sản phẩm; ngừng bán chỉ qua DELETE. */
 export class UpdateProductDto {
+  /** `updatedAt` của sản phẩm lúc client mở; khác bản hiện tại thì 409 `PRODUCT_EDIT_STALE`. Không gửi = không kiểm. */
+  @IsOptional()
+  @IsISO8601({ strict: false }, { message: 'expectedUpdatedAt không hợp lệ' })
+  expectedUpdatedAt?: string;
+
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Tên sản phẩm không được để trống' })

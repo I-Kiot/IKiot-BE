@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { CustomerDebtService } from '../src/modules/customers/customer-debt.service';
+import { StockUnitLedger } from './../src/modules/stock-units/stock-unit-ledger.service';
 import { randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
 import { PrismaModule } from './../src/prisma/prisma.module';
@@ -39,6 +41,7 @@ import { assertMoneyInvariants } from './helpers/money-invariants';
 import { writePaymentCashFlow } from './../src/modules/orders/order-cash-flow';
 import { syncOrderPaymentStatus } from './../src/modules/orders/payment-status';
 import { CashFlowCategory } from './../src/common/constants/cash-flow-category';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Kiểm đơn khách tới lấy: thu tại quầy và giao hàng (Postgres thật). */
 describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', () => {
@@ -170,7 +173,9 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
       imports: [PrismaModule],
       providers: [
         InvoiceService,
+        CustomerDebtService,
         InventoryService,
+        StockUnitLedger,
         FulfillmentService,
         ShipmentService,
         ShipmentDeliveryService,
@@ -268,6 +273,7 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
         },
       }),
     );
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   afterAll(async () => {
@@ -288,6 +294,7 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.location.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });
@@ -441,7 +448,10 @@ describe('Store pickup – POST /orders/:id/pickup/collect, /pickup/hand-over', 
         response: { code: ErrorCode.ORDER_COLLECTION_AMOUNT_MISMATCH },
       });
       await pickups.handOver(owner, tenantId, id, {});
-      expect((await orderOf(id)).status).toBe(OrderStatus.COMPLETED);
+      const handed = await orderOf(id);
+      expect(handed.status).toBe(OrderStatus.COMPLETED);
+      // Khách nhận tại quầy: ghi deliveredAt cùng lúc chốt đơn.
+      expect(handed.deliveredAt).not.toBeNull();
     });
 
     it('cannot be handed over twice', async () => {

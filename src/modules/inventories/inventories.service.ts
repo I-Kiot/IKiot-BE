@@ -30,6 +30,8 @@ import { canActAt } from '../../common/utils/location-access';
 import { requireTenantId } from '../../common/utils/tenant-scope';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import type { DamagedStockDto } from './dto/damaged-stock.dto';
+import { StockUnitLedger } from '../stock-units/stock-unit-ledger.service';
+import { UnitEventType, UnitStatus } from '../../common/constants/stock-unit';
 
 const DAMAGED_TX_TYPE = {
   mark: InventoryTxType.MARK_DAMAGED,
@@ -39,11 +41,15 @@ const DAMAGED_TX_TYPE = {
 import {
   averageUnitCost,
   planDraw,
+  planPinnedDraw,
   planReturn,
   runningBalances,
   type LotSlice,
+  type LotTrace,
 } from './lot-allocation';
 import { assertHoldsStock } from './stockable';
+
+export type { LotSlice, LotTrace };
 
 export interface StockKey {
   tenantId: string;
@@ -103,6 +109,7 @@ export class InventoryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationService,
+    private readonly units: StockUnitLedger,
   ) {}
 
   /** Dòng tồn trả về: tồn bán được, trên kệ, hàng hỏng. */
@@ -306,12 +313,77 @@ export class InventoryService {
         note: dto.note ?? null,
       },
     };
+    const serials = (dto.serials ?? []).map((s) => s.trim()).filter(Boolean);
+    if (serials.length > 0 && serials.length !== dto.quantity) {
+      throw new BadRequestException({
+        code: ErrorCode.STOCK_UNIT_COUNT_MISMATCH,
+        message: `quantity (${dto.quantity}) must equal the number of serials (${serials.length})`,
+      });
+    }
     const after = await this.prisma.$transaction(async (tx) => {
-      if (action === 'mark') {
-        return this.markDamaged(tx, { ...args, orderItemId: dto.orderItemId });
+      const tracked = (
+        await this.units.serialItemIds(tx, tenantId, [row.productItemId])
+      ).has(row.productItemId);
+      if (serials.length > 0 && !tracked) {
+        throw new BadRequestException({
+          code: ErrorCode.STOCK_UNIT_WRONG_ITEM,
+          message: `${args.label} is not tracked by serial`,
+        });
       }
-      if (action === 'repair') return this.repairDamaged(tx, args);
-      return this.writeOffDamaged(tx, args);
+      if (!tracked) {
+        if (action === 'mark') {
+          return this.markDamaged(tx, {
+            ...args,
+            orderItemId: dto.orderItemId,
+          });
+        }
+        if (action === 'repair') return this.repairDamaged(tx, args);
+        return this.writeOffDamaged(tx, args);
+      }
+      // SKU SERIAL: chọn chiếc trước, rút lô đúng các chiếc đó, rồi đổi lô / trạng thái chiếc.
+      const pick = await this.units.takeUnits(tx, {
+        tenantId,
+        productItemId: row.productItemId,
+        locationId: row.locationId,
+        quantity: dto.quantity,
+        serials,
+        pool: action === 'mark' ? 'SHELF' : 'DAMAGED',
+        orderItemId: action === 'mark' ? (dto.orderItemId ?? null) : null,
+        exactOrderItem: action === 'mark',
+        label: args.label,
+      });
+      const ref = { type: InventoryRefType.INVENTORY, id: row.id };
+      const unitOpts = {
+        ref,
+        actorId: user.userId,
+        note: dto.note ?? undefined,
+      };
+      const trace: LotTrace = { placed: [] };
+      const pinned = { ...args, pinnedLots: pick.pinnedLots };
+      if (action === 'writeOff') {
+        const res = await this.writeOffDamaged(tx, pinned);
+        await this.units.leave(tx, pick, {
+          ...unitOpts,
+          type: UnitEventType.WRITE_OFF,
+          toStatus: UnitStatus.WRITTEN_OFF,
+        });
+        return res;
+      }
+      const res =
+        action === 'mark'
+          ? await this.markDamaged(tx, {
+              ...pinned,
+              orderItemId: dto.orderItemId,
+              trace,
+            })
+          : await this.repairDamaged(tx, { ...pinned, trace });
+      await this.units.split(tx, pick, trace, {
+        ...unitOpts,
+        isSellable: action === 'repair',
+        type:
+          action === 'mark' ? UnitEventType.MARK_DAMAGED : UnitEventType.REPAIR,
+      });
+      return res;
     });
     // Đánh dấu hỏng làm kệ vơi như bán: có thể vừa chạm ngưỡng cảnh báo.
     if (action === 'mark') {
@@ -392,6 +464,8 @@ export class InventoryService {
       /** Tên hiển thị trong lỗi. */
       label: string;
       ledger: LedgerRef;
+      /** Rút đúng các lô này (chiếc đã chọn) thay vì FIFO. */
+      pinnedLots?: LotSlice[];
     },
   ): Promise<Inventory> {
     this.assertPositive(args.quantity);
@@ -414,7 +488,9 @@ export class InventoryService {
     const inventory = await tx.inventory.findFirstOrThrow({
       where: this.keyWhere(args),
     });
-    await this.drawLots(tx, args, args.quantity, inventory.stock, args.ledger);
+    await this.drawLots(tx, args, args.quantity, inventory.stock, args.ledger, {
+      pinned: args.pinnedLots,
+    });
     return inventory;
   }
 
@@ -468,7 +544,12 @@ export class InventoryService {
   /** Xuất hàng đã khoá: giảm cả `stock` và `locked_stock`, rồi rút lô. */
   async shipLockedStock(
     tx: Prisma.TransactionClient,
-    args: StockKey & { quantity: number; label: string; ledger: LedgerRef },
+    args: StockKey & {
+      quantity: number;
+      label: string;
+      ledger: LedgerRef;
+      pinnedLots?: LotSlice[];
+    },
   ): Promise<Inventory> {
     this.assertPositive(args.quantity);
 
@@ -491,7 +572,9 @@ export class InventoryService {
     const inventory = await tx.inventory.findFirstOrThrow({
       where: this.keyWhere(args),
     });
-    await this.drawLots(tx, args, args.quantity, inventory.stock, args.ledger);
+    await this.drawLots(tx, args, args.quantity, inventory.stock, args.ledger, {
+      pinned: args.pinnedLots,
+    });
     return inventory;
   }
 
@@ -533,6 +616,10 @@ export class InventoryService {
       ifNeverDrawn?: { sourceType: LotSourceType };
       /** `false` là hàng về bị hỏng, thành lô hỏng. */
       isSellable?: boolean;
+      /** Lô gốc của các chiếc được trả: nhận về trước, đúng số. */
+      pinnedOrigins?: LotSlice[];
+      /** Nhận vết lô gốc sang lô đích. */
+      trace?: LotTrace;
     },
   ): Promise<Inventory> {
     this.assertPositive(args.quantity);
@@ -575,12 +662,17 @@ export class InventoryService {
     ]);
 
     if (outbound.length === 0 && args.ifNeverDrawn) {
-      const { inventory } = await this.openLot(tx, {
+      const { inventory, lotId } = await this.openLot(tx, {
         ...key,
         quantity: args.quantity,
         sourceType: args.ifNeverDrawn.sourceType,
         isSellable: sellable,
         ledger,
+      });
+      args.trace?.placed.push({
+        fromLotId: null,
+        toLotId: lotId,
+        quantity: args.quantity,
       });
       return inventory;
     }
@@ -601,6 +693,7 @@ export class InventoryService {
     const slices = planReturn(
       [...drawn].map(([lotId, entry]) => ({ lotId, ...entry })),
       args.quantity,
+      args.pinnedOrigins,
     );
     if (!slices) {
       throw new ConflictException({
@@ -661,6 +754,11 @@ export class InventoryService {
         });
         lotId = child.id;
       }
+      args.trace?.placed.push({
+        fromLotId: origin.id,
+        toLotId: lotId,
+        quantity: slice.quantity,
+      });
       rows.push(
         this.ledgerRow(key, ledger, {
           lotId,
@@ -687,6 +785,9 @@ export class InventoryService {
       label: string;
       ledger: LedgerRef;
       orderItemId?: string | null;
+      pinnedLots?: LotSlice[];
+      /** Nhận lô gốc -> lô hỏng vừa tách. */
+      trace?: LotTrace;
     },
   ): Promise<Inventory> {
     this.assertPositive(args.quantity);
@@ -713,9 +814,12 @@ export class InventoryService {
       args.quantity,
       inventory.stock,
       ledger,
-      { exactly: { orderItemId: args.orderItemId ?? null, label: args.label } },
+      {
+        exactly: { orderItemId: args.orderItemId ?? null, label: args.label },
+        pinned: args.pinnedLots,
+      },
     );
-    await this.splitInto(
+    const placed = await this.splitInto(
       tx,
       args,
       slices,
@@ -723,13 +827,21 @@ export class InventoryService {
       ledger,
       slices.map(() => inventory.stock),
     );
+    args.trace?.placed.push(...placed);
     return inventory;
   }
 
   /** Hàng hỏng sửa xong: tách thành lô bán được, cộng lại tồn. */
   async repairDamaged(
     tx: Prisma.TransactionClient,
-    args: StockKey & { quantity: number; label: string; ledger: LedgerRef },
+    args: StockKey & {
+      quantity: number;
+      label: string;
+      ledger: LedgerRef;
+      pinnedLots?: LotSlice[];
+      /** Nhận lô hỏng -> lô bán được vừa tách. */
+      trace?: LotTrace;
+    },
   ): Promise<Inventory> {
     this.assertPositive(args.quantity);
     const ledger = { ...args.ledger, orderItemId: null };
@@ -742,9 +854,9 @@ export class InventoryService {
       args.quantity,
       before,
       ledger,
-      { damaged: { label: args.label } },
+      { damaged: { label: args.label }, pinned: args.pinnedLots },
     );
-    await this.splitInto(
+    const placed = await this.splitInto(
       tx,
       args,
       slices,
@@ -755,13 +867,19 @@ export class InventoryService {
         slices.map((slice) => slice.quantity),
       ),
     );
+    args.trace?.placed.push(...placed);
     return inventory;
   }
 
   /** Huỷ / thanh lý hàng hỏng: rút lô hỏng FIFO, hàng rời khỏi sổ. `stock` không đổi. */
   async writeOffDamaged(
     tx: Prisma.TransactionClient,
-    args: StockKey & { quantity: number; label: string; ledger: LedgerRef },
+    args: StockKey & {
+      quantity: number;
+      label: string;
+      ledger: LedgerRef;
+      pinnedLots?: LotSlice[];
+    },
   ): Promise<Inventory> {
     this.assertPositive(args.quantity);
     const ledger = { ...args.ledger, orderItemId: null };
@@ -781,6 +899,7 @@ export class InventoryService {
     });
     await this.drawLots(tx, args, args.quantity, inventory.stock, ledger, {
       damaged: { label: args.label },
+      pinned: args.pinnedLots,
     });
     return inventory;
   }
@@ -835,9 +954,11 @@ export class InventoryService {
       damaged?: { label: string };
       /** Chỉ rút lô của đúng một dòng đơn. */
       exactly?: { orderItemId: string | null; label: string };
+      /** Rút đúng các lô này (chiếc đã chọn) thay vì FIFO; giữ nguyên bộ lọc lô. */
+      pinned?: LotSlice[];
     } = {},
   ): Promise<LotSlice[]> {
-    const { damaged, exactly } = options;
+    const { damaged, exactly, pinned } = options;
     const sellable = !damaged;
     const orderItemId = exactly
       ? exactly.orderItemId
@@ -866,17 +987,26 @@ export class InventoryService {
           END)
       FOR UPDATE`;
 
-    const slices = planDraw(
-      lots.map((lot) => ({
-        id: lot.id,
-        remainingQuantity: lot.remaining_quantity,
-        receivedAt: lot.received_at,
-        // Hàng hỏng rút được từ mọi lô.
-        orderItemId: damaged || exactly ? null : lot.order_item_id,
-      })),
-      quantity,
-      exactly ? null : orderItemId,
-    );
+    const drawable = lots.map((lot) => ({
+      id: lot.id,
+      remainingQuantity: lot.remaining_quantity,
+      receivedAt: lot.received_at,
+      // Hàng hỏng rút được từ mọi lô.
+      orderItemId: damaged || exactly ? null : lot.order_item_id,
+    }));
+    let slices: LotSlice[] | null;
+    if (pinned) {
+      slices = planPinnedDraw(drawable, pinned);
+      const pinnedTotal = slices?.reduce((sum, s) => sum + s.quantity, 0);
+      if (!slices || pinnedTotal !== quantity) {
+        throw new ConflictException({
+          code: ErrorCode.STOCK_UNIT_STATE_CONFLICT,
+          message: `The pinned lots of ${key.productItemId} at ${key.locationId} are not all available for ${quantity}`,
+        });
+      }
+    } else {
+      slices = planDraw(drawable, quantity, exactly ? null : orderItemId);
+    }
     if (!slices && exactly) {
       const have = lots.reduce((sum, lot) => sum + lot.remaining_quantity, 0);
       throw new BadRequestException({
@@ -939,12 +1069,13 @@ export class InventoryService {
     isSellable: boolean,
     ledger: LedgerRef,
     balances: number[],
-  ): Promise<void> {
+  ): Promise<LotTrace['placed']> {
     const parents = await tx.inventoryLot.findMany({
       where: { id: { in: slices.map((slice) => slice.lotId) } },
     });
     const parentById = new Map(parents.map((lot) => [lot.id, lot]));
     const rows: Prisma.InventoryTransactionCreateManyInput[] = [];
+    const placed: LotTrace['placed'] = [];
     for (const [index, slice] of slices.entries()) {
       const parent = parentById.get(slice.lotId)!;
       const child = await tx.inventoryLot.create({
@@ -966,6 +1097,11 @@ export class InventoryService {
         },
         select: { id: true },
       });
+      placed.push({
+        fromLotId: parent.id,
+        toLotId: child.id,
+        quantity: slice.quantity,
+      });
       rows.push(
         this.ledgerRow(key, ledger, {
           lotId: child.id,
@@ -976,6 +1112,7 @@ export class InventoryService {
       );
     }
     await this.writeLedger(tx, rows);
+    return placed;
   }
 
   /** Tăng tồn, tạo dòng nếu chưa có (upsert). */

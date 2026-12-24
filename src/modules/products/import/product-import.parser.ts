@@ -2,10 +2,16 @@ import { ProductType } from '../../../common/constants/product-status';
 import type { CreateProductDto } from '../dto/create-product.dto';
 import type { CreateProductItemDto } from '../dto/product-item.dto';
 import {
+  MANUFACTURER_SERIAL_MAX_LENGTH,
+  normalizeSerial,
+} from '../../stock-units/serial-code';
+import {
   IMPORT_ATTRIBUTE_SLOTS,
   IMPORT_COLUMNS,
   NO,
   PRODUCT_TYPE_LABELS,
+  SERIAL_SHEET,
+  SERIAL_SHEET_HEADERS,
   STATUS_LABELS,
   YES,
 } from './product-import.columns';
@@ -44,6 +50,16 @@ export interface StockCell {
 export interface OpeningStock {
   locationId: string;
   quantity: number;
+  /** Serial hãng của các chiếc đầu (trang "Serial"); số còn lại tự sinh mã. Chỉ có khi SKU theo dõi serial. */
+  serials?: string[];
+}
+
+/** Một dòng của trang "Serial": một chiếc của một SKU trong file, tại một địa điểm. */
+export interface SerialRow {
+  rowNumber: number;
+  sku: string;
+  location: string;
+  serial: string;
 }
 
 export interface ImportError {
@@ -66,6 +82,10 @@ export interface ImportLookups {
   takenProductCodes: ReadonlySet<string>;
   /** Mã vạch đã có trong cửa hàng (so nguyên văn, như `@@unique([tenantId, barcode])`). */
   takenBarcodes: ReadonlySet<string>;
+  /** Địa điểm của cửa hàng theo tên - cho cột "Kho" của trang Serial. */
+  locations: NameIndex;
+  /** Serial đã có trên chiếc khác trong cửa hàng, viết thường (duy nhất không phân biệt hoa/thường). */
+  takenSerials: ReadonlySet<string>;
 }
 
 export interface ParsedProduct {
@@ -74,6 +94,8 @@ export interface ParsedProduct {
   dto: CreateProductDto;
   /** Tồn kho đầu kỳ, song song với `dto.items` (phần tử i là tồn của SKU thứ i). */
   itemStock: OpeningStock[][];
+  /** Song song với `dto.items`: SKU nào theo dõi từng chiếc (serial). */
+  itemTracked: boolean[];
 }
 
 export interface ParseResult {
@@ -124,6 +146,7 @@ interface ItemDraft {
   explicitName: boolean;
   attributes: { name: string; unit: string; value: string; column: string }[];
   stock: (OpeningStock & { header: string })[];
+  trackSerial: boolean;
 }
 
 interface ProductDraft {
@@ -138,6 +161,7 @@ interface ProductDraft {
 export function parseImportRows(
   rows: ImportRow[],
   lookups: ImportLookups,
+  serialRows: SerialRow[] = [],
 ): ParseResult {
   const errors: ImportError[] = [];
   const fail = (row: number, key: ImportColumnKey | null, message: string) =>
@@ -245,13 +269,172 @@ export function parseImportRows(
   }
 
   const products: ParsedProduct[] = [];
+  const assembled = new Map<
+    ItemDraft,
+    { product: ParsedProduct; index: number }
+  >();
   for (const draft of drafts.values()) {
     const product = assembleProduct(draft, fail, failAt);
-    if (product) products.push(product);
+    if (!product) continue;
+    products.push(product);
+    draft.items.forEach((item, index) =>
+      assembled.set(item, { product, index }),
+    );
   }
 
   errors.sort((a, b) => (a.row ?? 0) - (b.row ?? 0));
-  return { products, errors };
+  const serialErrors = applySerialRows(
+    serialRows,
+    [...drafts.values()].flatMap((d) => d.items),
+    assembled,
+    lookups,
+  );
+  return { products, errors: [...errors, ...serialErrors] };
+}
+
+/** Cột báo lỗi của trang Serial - ghi rõ trang để người dùng không tìm nhầm ở trang Hàng hóa. */
+function serialColumn(key: keyof typeof SERIAL_SHEET_HEADERS): string {
+  return `${SERIAL_SHEET_HEADERS[key]} (trang ${SERIAL_SHEET})`;
+}
+
+/**
+ * Gắn serial hãng vào tồn đầu kỳ của từng SKU. Chỉ nhìn các SKU của chính file này: serial của hàng đã có
+ * trong cửa hàng thì nhập qua màn nhận hàng. Hàng hoá đã lỗi ở trang Hàng hóa thì bỏ qua, tránh báo lỗi dây chuyền.
+ */
+function applySerialRows(
+  serialRows: SerialRow[],
+  items: ItemDraft[],
+  assembled: Map<ItemDraft, { product: ParsedProduct; index: number }>,
+  lookups: ImportLookups,
+): ImportError[] {
+  const errors: ImportError[] = [];
+  const fail = (
+    row: number,
+    key: keyof typeof SERIAL_SHEET_HEADERS,
+    message: string,
+  ) => errors.push({ row, column: serialColumn(key), message });
+
+  // SKU nhận theo SKU, hoặc theo mã hàng khi SKU để trống (mã hàng cũng là tiền tố serial tự sinh).
+  const bySku = new Map<string, ItemDraft>();
+  const byCode = new Map<string, ItemDraft>();
+  for (const item of items) {
+    if (item.item.sku) bySku.set(item.item.sku, item);
+    if (item.item.productCode) byCode.set(item.item.productCode, item);
+  }
+
+  interface Group {
+    item: ItemDraft;
+    locationId: string;
+    locationName: string;
+    entries: { row: number; serial: string }[];
+  }
+  const groups = new Map<string, Group>();
+  const seenSerials = new Map<string, number>();
+
+  for (const { rowNumber, sku, location, serial: rawSerial } of serialRows) {
+    if (!sku) {
+      fail(rowNumber, 'sku', 'SKU không được để trống');
+      continue;
+    }
+    const item = bySku.get(sku) ?? byCode.get(sku);
+    if (!item) {
+      fail(
+        rowNumber,
+        'sku',
+        lookups.takenSkus.has(sku)
+          ? `SKU "${sku}" đã có trong cửa hàng - trang ${SERIAL_SHEET} chỉ dành cho mặt hàng nhập trong file này (hàng đã có thì nhập serial ở màn nhận hàng)`
+          : `SKU "${sku}" không có ở trang Hàng hóa. Mặt hàng để trống SKU thì điền mã hàng`,
+      );
+      continue;
+    }
+    const entry = assembled.get(item);
+    if (!entry) continue; // hàng hoá đã báo lỗi ở trang Hàng hóa
+
+    if (!location) {
+      fail(rowNumber, 'location', 'Chưa điền kho/chi nhánh');
+      continue;
+    }
+    const ids = lookups.locations.get(normalizeName(location)) ?? [];
+    if (ids.length !== 1) {
+      fail(
+        rowNumber,
+        'location',
+        ids.length === 0
+          ? `Không có kho/chi nhánh "${location}" trong cửa hàng`
+          : `Có ${ids.length} địa điểm cùng tên "${location}" - đổi tên cho khác nhau rồi tải lại file mẫu`,
+      );
+      continue;
+    }
+    if (!item.trackSerial) {
+      fail(
+        rowNumber,
+        'sku',
+        `SKU "${sku}" chưa bật "Theo dõi serial" ở trang Hàng hóa`,
+      );
+      continue;
+    }
+    const serial = normalizeSerial(rawSerial);
+    if (!serial) {
+      fail(rowNumber, 'serial', 'Serial không được để trống');
+      continue;
+    }
+    if (serial.length > MANUFACTURER_SERIAL_MAX_LENGTH) {
+      fail(
+        rowNumber,
+        'serial',
+        `Serial dài quá ${MANUFACTURER_SERIAL_MAX_LENGTH} ký tự`,
+      );
+      continue;
+    }
+    const key = serial.toLowerCase();
+    const earlier = seenSerials.get(key);
+    if (earlier !== undefined) {
+      fail(rowNumber, 'serial', `Serial "${serial}" trùng với dòng ${earlier}`);
+      continue;
+    }
+    seenSerials.set(key, rowNumber);
+    if (lookups.takenSerials.has(key)) {
+      fail(
+        rowNumber,
+        'serial',
+        `Serial "${serial}" đã có trên một chiếc hàng khác`,
+      );
+      continue;
+    }
+    const groupKey = `${item.row}|${ids[0]}`;
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = {
+        item,
+        locationId: ids[0],
+        locationName: location,
+        entries: [],
+      };
+      groups.set(groupKey, group);
+    }
+    group.entries.push({ row: rowNumber, serial });
+  }
+
+  for (const { item, locationId, locationName, entries } of groups.values()) {
+    const target = assembled.get(item)!;
+    const stock = target.product.itemStock[target.index].find(
+      (s) => s.locationId === locationId,
+    );
+    const have = stock?.quantity ?? 0;
+    if (entries.length > have) {
+      fail(
+        entries[have].row,
+        'serial',
+        have === 0
+          ? `"${item.item.sku ?? item.item.productCode}" chưa có tồn kho tại "${locationName}" ở trang Hàng hóa - điền số lượng ở cột "Tồn kho - ${locationName}"`
+          : `Có ${entries.length} serial nhưng tồn kho tại "${locationName}" chỉ ${have}`,
+      );
+      continue;
+    }
+    stock!.serials = entries.map((e) => e.serial);
+  }
+
+  return errors.sort((a, b) => (a.row ?? 0) - (b.row ?? 0));
 }
 
 const PRODUCT_FIELD_COLUMN: Record<keyof ProductFields, ImportColumnKey> = {
@@ -418,6 +601,15 @@ function readItem(
     }
   }
 
+  let trackSerial = false;
+  const trackText = normalizeName(textOf(cells.trackSerial));
+  if (trackText) {
+    if (YES_TEXTS.has(trackText)) trackSerial = true;
+    else if (!NO_TEXTS.has(trackText)) {
+      failHere(row, 'trackSerial', `Chỉ nhận "${YES}" hoặc "${NO}"`);
+    }
+  }
+
   const supplierIds: string[] = [];
   for (const supplier of listOf(cells.suppliers)) {
     const id = resolveName(
@@ -490,6 +682,7 @@ function readItem(
     explicitName: Boolean(itemName),
     attributes,
     stock,
+    trackSerial,
     item: {
       productName: itemName,
       productCode: optional('productCode'),
@@ -563,6 +756,20 @@ function assembleProduct(
     }
   }
 
+  // Theo dõi serial chỉ có ở hàng hoá: dịch vụ không có chiếc nào để theo dõi (`STOCK_UNIT_TRACKING_UNSUPPORTED`).
+  if (draft.fields.productType === ProductType.SERVICE) {
+    for (const item of draft.items) {
+      if (item.trackSerial) {
+        ok = false;
+        fail(
+          item.row,
+          'trackSerial',
+          'Dịch vụ không theo dõi serial được - để trống ô này',
+        );
+      }
+    }
+  }
+
   // Dòng lỗi thì không tạo hàng hoá.
   if (!ok || draft.items.length !== draft.rows.length) return undefined;
 
@@ -590,5 +797,6 @@ function assembleProduct(
     itemStock: draft.items.map(({ stock }) =>
       stock.map(({ locationId, quantity }) => ({ locationId, quantity })),
     ),
+    itemTracked: draft.items.map(({ trackSerial }) => trackSerial),
   };
 }

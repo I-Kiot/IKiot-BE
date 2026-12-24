@@ -172,6 +172,23 @@ export class ProductController {
     return this.service.addAttribute(requireTenantId(user), id, dto);
   }
 
+  /** Xoá thuộc tính; `itemId` = phiên bản đang sửa, giá trị trên nó được xoá theo. Phiên bản khác còn dùng thì 409. */
+  @Permissions('products', 'update')
+  @Delete(':id/attributes/:attributeId')
+  removeAttribute(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('attributeId', ParseUUIDPipe) attributeId: string,
+    @Query('itemId', new ParseUUIDPipe({ optional: true })) itemId?: string,
+  ) {
+    return this.service.removeAttribute(
+      requireTenantId(user),
+      id,
+      attributeId,
+      itemId,
+    );
+  }
+
   @Permissions('products', 'delete')
   @Delete(':id')
   discontinue(

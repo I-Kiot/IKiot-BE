@@ -80,7 +80,9 @@ const DELIVERY_INCLUDE = {
           quantity: true,
           receivedQuantity: true,
           productItemId: true,
-          productItem: { select: { sku: true, productName: true } },
+          productItem: {
+            select: { sku: true, productName: true, trackingMode: true },
+          },
         },
       },
     },
@@ -158,8 +160,8 @@ export class ProductionDeliveryService {
       this.prisma.productionRequest.findMany({
         where,
         include: DETAIL_INCLUDE,
-        // Còn nợ đứng trước, rồi tới ngày hẹn.
-        orderBy: [{ expectedReadyDate: 'asc' }, { createdAt: 'desc' }],
+        // Mới gửi nhất lên đầu (khớp cột "Ngày gửi"); id làm khoá phụ để các trang không lặp hay sót dòng.
+        orderBy: [{ sentAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
         skip: skipFor(query.page, query.limit),
         take: query.limit,
       }),
@@ -379,13 +381,13 @@ export class ProductionDeliveryService {
     }
 
     // Sau commit: địa điểm phải đếm được hàng trước khi nó thành tồn kho.
-    const managers = await this.notifications.managersOfLocation({
+    const receivers = await this.deliveryReceivers(
       tenantId,
-      locationId: request.locationId,
-    });
+      request.locationId,
+    );
     await this.notifications.notify({
       tenantId,
-      recipientIds: [...managers, request.createdBy?.id].filter(
+      recipientIds: [...receivers, request.createdBy?.id].filter(
         (id): id is string => !!id && id !== user.userId,
       ),
       referenceId: requestId,
@@ -549,10 +551,7 @@ export class ProductionDeliveryService {
 
     const request = delivery.productionRequest;
     const recipients = byWorkshop
-      ? await this.notifications.managersOfLocation({
-          tenantId,
-          locationId: request.locationId,
-        })
+      ? await this.deliveryReceivers(tenantId, request.locationId)
       : [
           ...(await this.requests.workshopStaffOf(
             tenantId,
@@ -593,14 +592,32 @@ export class ProductionDeliveryService {
     );
   }
 
+  /** Người nhận tin về phiếu giao của xưởng: những ai nhận được hàng tại nơi đó. */
+  private deliveryReceivers(
+    tenantId: string,
+    locationId: string,
+  ): Promise<string[]> {
+    return this.notifications.transactionRecipients({
+      tenantId,
+      resource: 'production',
+      actions: ['receive'],
+      locationIds: [locationId],
+    });
+  }
+
   /** Báo shop khi xưởng nhận làm hoặc huỷ YCSX. */
   private async notifyShop(
     user: AuthUser,
     request: RequestRow,
     content: NotificationContent,
   ): Promise<void> {
-    const owners = await this.notifications.tenantOwners(request.tenantId);
-    const recipients = [request.createdBy?.id, ...owners].filter(
+    const shopStaff = await this.notifications.transactionRecipients({
+      tenantId: request.tenantId,
+      resource: 'production_requests',
+      actions: ['read'],
+      locationIds: [request.locationId],
+    });
+    const recipients = [request.createdBy?.id, ...shopStaff].filter(
       (rid): rid is string => !!rid && rid !== user.userId,
     );
     await this.notifications.notify({
@@ -732,6 +749,7 @@ export class ProductionDeliveryService {
         productItemId: line.productionRequestItem.productItemId,
         sku: line.productionRequestItem.productItem.sku,
         productName: line.productionRequestItem.productItem.productName,
+        trackingMode: line.productionRequestItem.productItem.trackingMode,
         quantity: line.quantity,
         receivedQuantity: line.receivedQuantity,
         defectQuantity: line.defectQuantity,

@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsInt,
   IsOptional,
   IsString,
@@ -25,4 +27,12 @@ export class DamagedStockDto {
   @IsString()
   @MaxLength(500)
   note?: string;
+
+  /** Serial từng chiếc (SKU SERIAL); có gửi thì quantity phải bằng số serial, bỏ trống thì hệ thống tự chọn. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  serials?: string[];
 }

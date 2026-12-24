@@ -11,9 +11,8 @@ import { RealtimeGateway } from '../../common/realtime/realtime.gateway';
 import { SepaySubscriptionService } from './sepay-subscription.service';
 import { quotaSnapshotOf } from './subscriptions.service';
 import { SubscriptionStatus } from './subscription-status';
+import { paidTermFor } from './subscription-term';
 import {
-  addDays,
-  getBillingDays,
   PlatformTransferOutcome,
   QR_EXPIRY_MS,
 } from './subscription.constants';
@@ -298,15 +297,24 @@ export class SubscriptionBillingService {
 
     const oldPlanId = subscription.planId;
     const isRenewal = oldPlanId === invoice.planId;
-    const billingEnd = addDays(billingStart, getBillingDays(plan.billingCycle));
+    const term = paidTermFor(subscription, plan, billingStart);
+
+    // Kỳ ghi trên hoá đơn lúc tạo là dự kiến; kỳ thật tính lúc tiền về.
+    await tx.subscriptionInvoice.update({
+      where: { id: invoice.id },
+      data: {
+        billingPeriodStart: term.periodStart,
+        billingPeriodEnd: term.endDate,
+      },
+    });
 
     return tx.subscription.update({
       where: { id: subscription.id },
       data: {
         planId: plan.id,
         status: SubscriptionStatus.ACTIVE,
-        startDate: billingStart,
-        endDate: billingEnd,
+        startDate: term.startDate,
+        endDate: term.endDate,
         trialEndDate: null,
         ...quotaSnapshotOf(plan),
         historyLogs: {
@@ -345,7 +353,10 @@ export class SubscriptionBillingService {
   }
 
   private async createPlanInvoice(
-    subscription: Pick<Subscription, 'id' | 'tenantId'>,
+    subscription: Pick<
+      Subscription,
+      'id' | 'tenantId' | 'planId' | 'status' | 'startDate' | 'endDate'
+    >,
     plan: Plan,
   ) {
     await this.prisma.subscriptionInvoice.updateMany({
@@ -357,8 +368,7 @@ export class SubscriptionBillingService {
       data: { status: 'FAILED' },
     });
 
-    const billingStart = new Date();
-    const billingEnd = addDays(billingStart, getBillingDays(plan.billingCycle));
+    const expected = paidTermFor(subscription, plan, new Date());
     const paymentReference = this.sepay.generatePaymentReference();
 
     const invoice = await this.prisma.subscriptionInvoice.create({
@@ -371,8 +381,8 @@ export class SubscriptionBillingService {
         status: 'PENDING',
         paymentReference,
         paymentMethod: 'SEPAY',
-        billingPeriodStart: billingStart,
-        billingPeriodEnd: billingEnd,
+        billingPeriodStart: expected.periodStart,
+        billingPeriodEnd: expected.endDate,
       },
     });
 

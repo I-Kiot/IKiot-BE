@@ -9,6 +9,7 @@ import { OrderService } from './../src/modules/orders/orders.service';
 import { StatsService } from './../src/modules/stats/stats.service';
 import { StatsReportsService } from './../src/modules/stats/stats-reports.service';
 import {
+  ProductItemSalesQueryDto,
   RevenueByStaffEntriesQueryDto,
   RevenueByStaffQueryDto,
   RevenueSeriesQueryDto,
@@ -30,6 +31,7 @@ import {
 import { SystemRole } from './../src/common/constants/system-role';
 import type { AuthUser } from './../src/common/types/auth-user.type';
 import { deleteTenantMoneyTrail } from './helpers/cleanup-money';
+import { clearDrawers, seedOpenDrawer } from './helpers/open-drawer';
 
 /** Dựng một DTO query như class-transformer sẽ làm từ query string. */
 function query<T extends StatsQueryDto>(Dto: new () => T, input: object): T {
@@ -190,6 +192,7 @@ describe('stats on the sales journal + reconciliation reports', () => {
         }),
       );
     }
+    await seedOpenDrawer(prisma, { tenantId, branchId, userId: ownerId });
   });
 
   afterAll(async () => {
@@ -207,6 +210,7 @@ describe('stats on the sales journal + reconciliation reports', () => {
     await prisma.customer.deleteMany({ where: { tenantId } });
     await prisma.productItem.deleteMany({ where: { tenantId } });
     await prisma.product.deleteMany({ where: { tenantId } });
+    await clearDrawers(prisma, tenantId);
     await prisma.branch.deleteMany({ where: { tenantId } });
     await prisma.location.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });
@@ -393,6 +397,62 @@ describe('stats on the sales journal + reconciliation reports', () => {
           aov: 600,
         },
       ]);
+    });
+
+    it('one item sells by month and by day, every bucket present, returns apart', async () => {
+      const byMonth = await reports.getProductItemSales(
+        user(),
+        itemId,
+        query(ProductItemSalesQueryDto, {
+          fromDate: '2026-08-01',
+          toDate: '2026-10-31',
+          groupBy: 'month',
+        }),
+      );
+      expect(byMonth.series).toEqual([
+        { bucket: '2026-08', soldQuantity: 0, returnedQuantity: 0, revenue: 0 },
+        {
+          bucket: '2026-09',
+          soldQuantity: 2,
+          returnedQuantity: 0,
+          revenue: 800,
+        },
+        {
+          bucket: '2026-10',
+          soldQuantity: 0,
+          returnedQuantity: 1,
+          revenue: -400,
+        },
+      ]);
+      expect(byMonth.totals).toEqual({
+        soldQuantity: 2,
+        returnedQuantity: 1,
+        revenue: 400,
+      });
+
+      const byDay = await reports.getProductItemSales(
+        user(),
+        itemId,
+        query(ProductItemSalesQueryDto, {
+          fromDate: '2026-09-09',
+          toDate: '2026-09-11',
+        }),
+      );
+      expect(byDay.groupBy).toBe('day');
+      expect(byDay.series.map((p) => [p.bucket, p.soldQuantity])).toEqual([
+        ['2026-09-09', 0],
+        ['2026-09-10', 2],
+        ['2026-09-11', 0],
+      ]);
+
+      // Phiên bản không thuộc shop: 404 như mọi chỗ khác.
+      await expect(
+        reports.getProductItemSales(
+          user(),
+          randomUUID(),
+          query(ProductItemSalesQueryDto, {}),
+        ),
+      ).rejects.toMatchObject({ status: 404 });
     });
 
     it('staff entries list the journal rows behind one ranking row', async () => {

@@ -218,6 +218,67 @@ export class NotificationService {
     }
   }
 
+  /**
+   * Người nhận thông báo của luồng giao dịch: chủ shop, quản lý các địa điểm liên quan
+   * và nhân viên được phân quyền tại đó. Không truyền `locationIds` = việc của cả cửa hàng.
+   */
+  async transactionRecipients(args: {
+    tenantId: string;
+    resource: string;
+    actions: readonly string[];
+    locationIds?: (string | null)[];
+  }): Promise<string[]> {
+    const locationIds = args.locationIds?.filter((id): id is string =>
+      Boolean(id),
+    );
+    const owners = await this.tenantOwners(args.tenantId);
+    const managers = await this.managersOfLocations(
+      (locationIds ?? []).map((locationId) => ({
+        tenantId: args.tenantId,
+        locationId,
+      })),
+    );
+    const staff = await this.staffWithPermission({ ...args, locationIds });
+    return [
+      ...new Set([...owners, ...[...managers.values()].flat(), ...staff]),
+    ];
+  }
+
+  /** Nhân viên đang hoạt động, có ít nhất một trong các quyền và (nếu lọc) làm ở các địa điểm này. */
+  private async staffWithPermission(args: {
+    tenantId: string;
+    resource: string;
+    actions: readonly string[];
+    locationIds?: string[];
+  }): Promise<string[]> {
+    try {
+      const staff = await this.prisma.user.findMany({
+        where: {
+          tenantId: args.tenantId,
+          systemRole: SystemRole.STAFF,
+          status: UserStatus.ACTIVE,
+          locationId: args.locationIds ? { in: args.locationIds } : undefined,
+          role: {
+            permissions: {
+              some: {
+                resource: args.resource,
+                action: { in: [...args.actions] },
+              },
+            },
+          },
+        },
+        select: { id: true },
+      });
+      return staff.map((u) => u.id);
+    } catch (error) {
+      this.logger.error(
+        'staffWithPermission lookup failed',
+        error instanceof Error ? error.stack : error,
+      );
+      return [];
+    }
+  }
+
   private inboxFilter(user: AuthUser) {
     return {
       tenantId: user.tenantId,

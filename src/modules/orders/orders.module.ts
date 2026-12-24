@@ -26,12 +26,15 @@ import { NotificationModule } from '../notifications/notifications.module';
 import { PromotionModule } from '../promotions/promotions.module';
 import { FulfillmentModule } from '../fulfillments/fulfillments.module';
 import { ShipmentModule } from '../shipments/shipments.module';
+import { StockUnitsModule } from '../stock-units/stock-units.module';
 import { InvoiceModule } from '../invoices/invoices.module';
 
 @Module({
   // Module phụ thuộc: kho, khuyến mãi, đóng gói, giao hàng, khách hàng.
   imports: [
     InventoryModule,
+    // Sổ từng chiếc cho bán quầy và huỷ / trả đơn quầy.
+    StockUnitsModule,
     NotificationModule,
     PromotionModule,
     FulfillmentModule,

@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayNotEmpty,
   IsArray,
   IsIn,
@@ -77,6 +78,14 @@ export class InspectOrderReturnItemDto {
   @IsUUID()
   locationId?: string;
 
+  /** Serial của các chiếc trả về (SKU theo dõi từng chiếc); thiếu thì hệ thống tự chọn trong các chiếc đã bán của dòng. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  serials?: string[];
+
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -148,6 +157,11 @@ export class QueryOrderReturnDto extends PaginationQueryDto {
   @IsOptional()
   @IsUUID()
   orderId?: string;
+
+  /** Chi nhánh bán của đơn gốc; chỉ thu hẹp phạm vi của người gọi, như `GET /orders`. */
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
 
   @IsOptional()
   @IsString()

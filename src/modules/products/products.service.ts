@@ -1,3 +1,4 @@
+import { TrackingMode } from '../../common/constants/stock-unit';
 import {
   BadRequestException,
   ConflictException,
@@ -46,6 +47,8 @@ import {
 import { OPEN_MOVEMENT_STATUSES } from '../stock-movement-requests/stock-movement.constants';
 import type { Prisma } from '../../../generated/prisma/client';
 import { recordPriceChange } from './product-price-history';
+import { parseBoundary } from '../stats/stats-math';
+import { unchangedSince } from './product-edit-claim';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { LocationType } from '../../common/constants/location-type';
 import {
@@ -191,7 +194,7 @@ interface ItemStock {
   leaves?: ComboLeaf[];
 }
 
-/** Món lá của combo làm riêng được khi tạo đơn (PRODUCT, sản phẩm bật `isManufacturable`). */
+/** Món lá của combo: làm riêng được (`madeToOrderComponents`) hoặc theo dõi serial (`serialComponents`). */
 export interface MadeToOrderComponent {
   productItemId: string;
   sku: string | null;
@@ -401,13 +404,16 @@ export class ProductService {
     return paginate(data, total, query.page, query.limit);
   }
 
-  /** Tìm sản phẩm cho POS, kèm phiên bản. */
+  /** Tìm sản phẩm theo tên, tên phiên bản, hoặc phần đầu của mã / SKU / barcode; kèm mọi phiên bản. */
   async search(tenantId: string, query: SearchProductDto) {
     const where = this.buildProductWhere(tenantId, query);
     if (query.q) {
       const prefix = { startsWith: query.q, mode: 'insensitive' } as const;
+      const contains = { contains: query.q, mode: 'insensitive' } as const;
       where.OR = [
-        { name: { contains: query.q, mode: 'insensitive' } },
+        { name: contains },
+        // Ô tìm hàng của phiếu kho hiển thị tên phiên bản, nên gõ đúng tên đó phải ra.
+        { productItems: { some: { productName: contains } } },
         {
           productItems: {
             some: {
@@ -454,6 +460,7 @@ export class ProductService {
       items,
       stock,
     );
+    const serialParts = await this.serialComponents(tenantId, items, stock);
 
     const data = rows.map(({ brand, ...product }) => {
       const own = items
@@ -461,8 +468,12 @@ export class ProductService {
         .map((item) => ({
           ...this.toItemResponse(item, stock.get(item.id), stock),
           // Màn tạo đơn: món nào của combo làm riêng được; rỗng thì không có nút làm riêng.
+          // Quầy: món nào của combo theo dõi từng chiếc, để quét serial (không bắt buộc) lúc bán.
           ...(item.itemType === ProductItemType.COMBO
-            ? { madeToOrderComponents: madeToOrder.get(item.id) ?? [] }
+            ? {
+                madeToOrderComponents: madeToOrder.get(item.id) ?? [],
+                serialComponents: serialParts.get(item.id) ?? [],
+              }
             : {}),
         }));
       return {
@@ -614,6 +625,23 @@ export class ProductService {
         : await this.resolveCategoryName(tenantId, dto.categoryId);
 
     await this.prisma.$transaction(async (tx) => {
+      // Chiếm sản phẩm theo bản client đang xem: người khác đã lưu sau đó thì lần này thua trọn.
+      if (dto.expectedUpdatedAt) {
+        const claimed = await tx.product.updateMany({
+          where: {
+            id,
+            tenantId,
+            updatedAt: unchangedSince(dto.expectedUpdatedAt),
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (claimed.count !== 1)
+          throw new ConflictException({
+            code: ErrorCode.PRODUCT_EDIT_STALE,
+            message:
+              'The product was changed by someone else after it was loaded',
+          });
+      }
       // Bật lại combo phải kiểm lại thành phần sau khoá.
       if (
         dto.status !== undefined &&
@@ -715,6 +743,46 @@ export class ProductService {
     return this.prisma.productAttribute.create({
       data: { tenantId, productId, name, unit, position },
       select,
+    });
+  }
+
+  /**
+   * Xoá một thuộc tính của sản phẩm (kèm giá trị của nó trên phiên bản `itemId`, nếu có).
+   * Từ chối khi phiên bản khác còn giá trị cho thuộc tính này: xoá đi là âm thầm đổi phiên bản đó.
+   * Đơn đã đặt riêng giữ bản sao tên / đơn vị trong `order_item_specs` (FK SET NULL), nên không mất gì.
+   */
+  async removeAttribute(
+    tenantId: string,
+    productId: string,
+    attributeId: string,
+    itemId?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const attribute = await tx.productAttribute.findFirst({
+        where: { id: attributeId, productId, tenantId },
+        select: { id: true, name: true },
+      });
+      if (!attribute)
+        throw new NotFoundException({
+          code: ErrorCode.PRODUCT_ATTRIBUTE_NOT_FOUND,
+          message: 'Attribute not found on this product',
+        });
+      const usedBy = await tx.productItemDetail.findMany({
+        where: {
+          attributeId,
+          ...(itemId ? { productItemId: { not: itemId } } : {}),
+        },
+        select: { productItem: { select: { sku: true } } },
+        take: 5,
+      });
+      if (usedBy.length > 0)
+        throw new ConflictException({
+          code: ErrorCode.PRODUCT_ATTRIBUTE_IN_USE,
+          message: 'Other variants still have a value for this attribute',
+          skus: usedBy.map((row) => row.productItem.sku),
+        });
+      await tx.productAttribute.delete({ where: { id: attributeId } });
+      return { id: attributeId, name: attribute.name };
     });
   }
 
@@ -878,6 +946,18 @@ export class ProductService {
       tenantId,
       productItemId: itemId,
       ...(query.field ? { field: query.field } : {}),
+      ...(query.fromDate || query.toDate
+        ? {
+            createdAt: {
+              ...(query.fromDate
+                ? { gte: parseBoundary(query.fromDate, false) }
+                : {}),
+              ...(query.toDate
+                ? { lte: parseBoundary(query.toDate, true) }
+                : {}),
+            },
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       this.prisma.productItemPriceChange.findMany({
@@ -946,6 +1026,28 @@ export class ProductService {
       existing.itemType === ProductItemType.COMBO && dto.comboComponents;
 
     await this.prisma.$transaction(async (tx) => {
+      // Chiếm phiên bản theo bản client đang xem: người khác đã lưu sau đó thì lần này thua trọn.
+      if (dto.expectedUpdatedAt) {
+        const claimed = await tx.productItem.updateMany({
+          where: {
+            id: itemId,
+            tenantId,
+            updatedAt: unchangedSince(dto.expectedUpdatedAt),
+          },
+          data: { updatedAt: new Date() },
+        });
+        if (claimed.count !== 1)
+          throw new ConflictException({
+            code: ErrorCode.PRODUCT_EDIT_STALE,
+            message:
+              'The product item was changed by someone else after it was loaded',
+          });
+      }
+      // Giá "trước" của lịch sử giá đọc trong transaction: đọc ở ngoài thì hai lần sửa đồng thời ghi sai giá cũ.
+      const before = await tx.productItem.findUniqueOrThrow({
+        where: { id: itemId },
+        select: { retailPrice: true, costPrice: true },
+      });
       await tx.productItem.update({
         where: { id: itemId },
         data: {
@@ -968,7 +1070,7 @@ export class ProductService {
       await recordPriceChange(tx, {
         tenantId,
         productItemId: itemId,
-        before: existing,
+        before,
         after: {
           retailPrice: dto.retailPrice,
           costPrice:
@@ -1552,6 +1654,59 @@ export class ProductService {
         combo.id,
         (stock.get(combo.id)?.leaves ?? [])
           .filter((leaf) => manufacturable.has(leaf.item.id))
+          .map((leaf) => ({
+            productItemId: leaf.item.id,
+            sku: leaf.item.sku,
+            productName: leaf.item.productName,
+            quantity: leaf.quantity,
+          })),
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Món lá của từng combo đang theo dõi từng chiếc (SERIAL): các dòng con `COMBO_COMPONENT` mà quầy quét được serial
+   * (`componentSerials` của `POST /orders/pos`). Cùng các lá `buildOrderItemRows` tạo, chỉ PRODUCT. Một truy vấn cho cả trang.
+   */
+  private async serialComponents(
+    tenantId: string,
+    items: { id: string; itemType: string }[],
+    stock: ReadonlyMap<string, ItemStock>,
+  ): Promise<Map<string, MadeToOrderComponent[]>> {
+    const result = new Map<string, MadeToOrderComponent[]>();
+    const combos = items.filter(
+      (item) => item.itemType === ProductItemType.COMBO,
+    );
+    const leafIds = new Set(
+      combos.flatMap(
+        (combo) =>
+          stock
+            .get(combo.id)
+            ?.leaves?.filter(
+              (leaf) => leaf.item.itemType === ProductItemType.PRODUCT,
+            )
+            .map((leaf) => leaf.item.id) ?? [],
+      ),
+    );
+    if (leafIds.size === 0) return result;
+    const tracked = new Set(
+      (
+        await this.prisma.productItem.findMany({
+          where: {
+            tenantId,
+            id: { in: [...leafIds] },
+            trackingMode: TrackingMode.SERIAL,
+          },
+          select: { id: true },
+        })
+      ).map((row) => row.id),
+    );
+    for (const combo of combos) {
+      result.set(
+        combo.id,
+        (stock.get(combo.id)?.leaves ?? [])
+          .filter((leaf) => tracked.has(leaf.item.id))
           .map((leaf) => ({
             productItemId: leaf.item.id,
             sku: leaf.item.sku,

@@ -24,7 +24,9 @@ import {
   SupplierDebtRefType,
   type SupplierDebtRef,
 } from '../../common/constants/supplier-debt';
+import { LocationType } from '../../common/constants/location-type';
 import { toDong } from '../../common/utils/money';
+import { assertDrawerCovers } from '../cash-drawer-sessions/drawer-balance';
 import { canActAt } from '../../common/utils/location-access';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { QuerySupplierDebtEntryDto } from './dto/query-supplier-debt-entry.dto';
@@ -175,9 +177,19 @@ export class SupplierService {
         message: 'The payment must be at least 1 dong',
       });
     }
+    const paidInCash =
+      (dto.paymentMethod ?? PaymentMethod.CASH) === PaymentMethod.CASH;
     const drawer = dto.locationId
       ? await this.requireDrawerLocation(tenantId, user, dto.locationId)
       : null;
+
+    // Két chỉ có ở chi nhánh; tiền mặt "từ két của kho" không vào đối soát của két nào.
+    if (paidInCash && drawer && drawer.type !== LocationType.BRANCH) {
+      throw new BadRequestException({
+        code: ErrorCode.CASH_DRAWER_LOCATION_INVALID,
+        message: 'Only a branch has a cash drawer to pay from',
+      });
+    }
 
     const result = await this.prisma.$transaction(async (tx) => {
       const supplier = await tx.supplier.findFirst({
@@ -198,6 +210,14 @@ export class SupplierService {
         throw new BadRequestException({
           code: ErrorCode.SUPPLIER_PAYMENT_EXCEEDS_DEBT,
           message: 'The payment exceeds the outstanding debt',
+        });
+      }
+
+      if (paidInCash && drawer) {
+        await assertDrawerCovers(tx, {
+          tenantId,
+          branchId: drawer.id,
+          amount: amount.toNumber(),
         });
       }
 
@@ -245,13 +265,13 @@ export class SupplierService {
     });
 
     // Sau commit: notify() không ném lỗi, và thông báo lỗi không được làm mất khoản trả đã ghi.
-    const owners = (await this.notifications.tenantOwners(tenantId)).filter(
+    const recipients = (await this.debtRecipients(tenantId)).filter(
       (id) => id !== actorId,
     );
-    if (owners.length > 0) {
+    if (recipients.length > 0) {
       await this.notifications.notify({
         tenantId,
-        recipientIds: owners,
+        recipientIds: recipients,
         ...SupplierNotificationTemplates.debtPaid(
           result.supplier.supplierName,
           amount.toNumber(),
@@ -472,7 +492,7 @@ export class SupplierService {
     };
   }
 
-  /** Gửi cảnh báo công nợ cho chủ shop sau commit. */
+  /** Gửi cảnh báo công nợ cho người lo công nợ NCC sau commit. */
   async notifyCreditWarning(
     tenantId: string,
     actorId: string,
@@ -480,12 +500,21 @@ export class SupplierService {
     warning: NotificationContent | null,
   ): Promise<void> {
     if (!warning) return;
-    const owners = await this.notifications.tenantOwners(tenantId);
+    const recipients = await this.debtRecipients(tenantId);
     await this.notifications.notify({
       tenantId,
-      recipientIds: owners.filter((ownerId) => ownerId !== actorId),
+      recipientIds: recipients.filter((id) => id !== actorId),
       referenceId: supplierId,
       ...warning,
+    });
+  }
+
+  /** Người nhận tin công nợ NCC: chủ shop và nhân viên được quyền trả nợ. */
+  private debtRecipients(tenantId: string): Promise<string[]> {
+    return this.notifications.transactionRecipients({
+      tenantId,
+      resource: 'suppliers',
+      actions: ['pay_debt'],
     });
   }
 }

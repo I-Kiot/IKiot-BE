@@ -6,13 +6,18 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SubscriptionService } from '../subscriptions/subscriptions.service';
-import { LocationStatus } from '../../common/constants/location-status';
+import {
+  LocationStatus,
+  markDeletedName,
+  unmarkDeletedName,
+} from '../../common/constants/location-status';
 import { UserStatus } from '../../common/constants/user-status';
 import { paginate, skipFor } from '../../common/utils/pagination';
 import { isSameName } from '../../common/utils/same-name';
 import { LOCATION_INCLUDE } from './location.types';
 import type { LocationConfig, LocationRow } from './location.types';
 import { locationReadScope } from './location-read-scope';
+import { findLocationBlockers } from './location-dependents';
 import type { AuthUser } from '../../common/types/auth-user.type';
 import { ErrorCode } from '../../common/errors/error-codes';
 import type { Prisma } from '../../../generated/prisma/client';
@@ -178,14 +183,20 @@ export abstract class LocationService {
   async update(tenantId: string, id: string, dto: LocationInput) {
     // Kiểm tenant trước khi update theo id.
     const existing = await this.findRow(tenantId, id);
-    if (dto.name !== undefined && !isSameName(dto.name, existing.name)) {
-      await this.assertNameFree(tenantId, dto.name, id);
+    // Đặt lại ACTIVE/INACTIVE cho nơi đã xoá là khôi phục: bỏ hậu tố "(đã xoá)" khỏi tên.
+    const restoring =
+      existing.status === LocationStatus.DELETED && dto.status !== undefined;
+    const name = restoring
+      ? unmarkDeletedName(dto.name ?? existing.name)
+      : dto.name;
+    if (name !== undefined && (restoring || !isSameName(name, existing.name))) {
+      await this.assertNameFree(tenantId, name, id);
     }
 
     const row = await this.prisma.location.update({
       where: { id },
       data: {
-        name: dto.name,
+        name,
         phoneNumber: dto.phoneNumber,
         address: dto.address,
         email: dto.email,
@@ -206,24 +217,23 @@ export abstract class LocationService {
       });
     }
 
-    // Chặn xoá khi còn nhân viên gắn vào.
-    const staffCount = await this.prisma.user.count({
-      where: {
-        tenantId,
-        locationId: id,
-        status: { not: UserStatus.DELETED },
-      },
-    });
-    if (staffCount > 0) {
+    // Còn dữ liệu đang vận hành thì không xoá; báo đủ từng loại để người dùng xử lý.
+    const blockers = await findLocationBlockers(this.prisma, tenantId, id);
+    if (blockers.length > 0) {
       throw new BadRequestException({
-        code: ErrorCode.LOCATION_STAFF_STILL_ATTACHED,
-        message: this.config.messages.staffStillAttached(staffCount),
+        code: ErrorCode.LOCATION_HAS_DEPENDENTS,
+        message: this.config.messages.hasDependents(blockers),
+        errors: blockers,
       });
     }
 
     const row = await this.prisma.location.update({
       where: { id },
-      data: { status: LocationStatus.DELETED, managerId: null },
+      data: {
+        status: LocationStatus.DELETED,
+        managerId: null,
+        name: markDeletedName(existing.name),
+      },
       include: LOCATION_INCLUDE,
     });
     return this.toResponse(row);
